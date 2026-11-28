@@ -135,7 +135,7 @@ const GAMES: Array<{
     mode: 'hanukkahhunt',
     emoji: '🔍',
     title: 'ציד חפצי החנוכה',
-    description: '7 חפצים ל-5 שניות — לחצו על החפץ היחיד ששייך לחנוכה!',
+    description: '6 חפצים ל-5 שניות — לחצו על החפץ היחיד ששייך לחנוכה!',
     gradient: 'from-teal-500/95 via-emerald-600/95 to-amber-500/95',
     border: 'border-emerald-200/85',
     shadow: 'shadow-[0_10px_24px_rgba(20,184,166,0.36)]',

@@ -76,15 +76,14 @@ const DECOY_ITEMS: CatalogItem[] = [
   { id: 'glasses', label: 'משקפיים', emoji: '👓', isHanukkah: false },
 ];
 
-// Clean 2-3-2 symmetric slot grid inside each player's half
+// Clean 2x3 symmetric grid inside each player's half (center slot removed so items never collide)
 const SLOT_LAYOUT: Array<{ relX: number; ny: number }> = [
-  { relX: 0.30, ny: 0.28 },
-  { relX: 0.70, ny: 0.28 },
-  { relX: 0.20, ny: 0.49 },
-  { relX: 0.50, ny: 0.49 },
-  { relX: 0.80, ny: 0.49 },
-  { relX: 0.30, ny: 0.70 },
-  { relX: 0.70, ny: 0.70 },
+  { relX: 0.27, ny: 0.25 },
+  { relX: 0.73, ny: 0.25 },
+  { relX: 0.27, ny: 0.49 },
+  { relX: 0.73, ny: 0.49 },
+  { relX: 0.27, ny: 0.73 },
+  { relX: 0.73, ny: 0.73 },
 ];
 
 const ROUND_DURATION_SEC = 5.0;
@@ -113,7 +112,7 @@ export class HanukkahHuntGame {
   ): PlayerHuntBoard {
     const hanukkahPool = HANUKKAH_ITEMS.filter((it) => it.id !== prevHanukkahId);
     const chosenHanukkah = hanukkahPool[Math.floor(Math.random() * hanukkahPool.length)];
-    const chosenDecoys = shuffleArray(DECOY_ITEMS).slice(0, 6);
+    const chosenDecoys = shuffleArray(DECOY_ITEMS).slice(0, 5);
     const mixed = shuffleArray<CatalogItem>([chosenHanukkah, ...chosenDecoys]);
 
     const halfBase = side === 'left' ? 0 : 0.5;
@@ -211,7 +210,7 @@ export class HanukkahHuntGame {
         board.handGraceTimer = Math.max(0, board.handGraceTimer - dt);
       }
 
-      // Every 5 seconds automatically swap to a fresh set of 7 objects
+      // Every 5 seconds automatically swap to a fresh set of 6 objects
       if (board.roundTimer <= 0) {
         this.advanceBoard(side, motion);
         return;
@@ -232,7 +231,7 @@ export class HanukkahHuntGame {
         }
       }
 
-      // Check player click/tap OR intentional hand selection on any of the 7 items
+      // Check player click/tap OR intentional hand selection on any of the 6 items
       for (const item of board.items) {
         const result = motion.checkIntentionalSelect(side, item.nx, item.ny, rx, ry);
         if (!result.hit) continue;
@@ -253,7 +252,7 @@ export class HanukkahHuntGame {
           this.spawnBurst(item.nx * width, item.ny * height, false);
         }
 
-        // Pressing any item immediately advances to the next set of 7 items
+        // Pressing any item immediately advances to the next set of 6 items
         this.advanceBoard(side, motion);
         break;
       }
@@ -290,7 +289,7 @@ export class HanukkahHuntGame {
       const board = this.boards[side];
       const centerX = (side === 'left' ? 0.25 : 0.75) * width;
 
-      // Draw all 7 items with identical neutral styling so Hanukkah item isn't color-spoiled
+      // Draw all 6 items with identical neutral styling so Hanukkah item isn't color-spoiled
       for (const item of board.items) {
         const cx = item.nx * width;
         const cy = item.ny * height;
