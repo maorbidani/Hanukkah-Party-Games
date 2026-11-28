@@ -74,10 +74,10 @@ export const BRIEFING_SCRIPTS: Record<
     gradient: 'from-indigo-600/95 via-blue-700/95 to-amber-600/95',
   },
   duel: {
-    title: 'דו-קרב האלופים! 🥊',
+    title: 'דו-קרב פצצות ורימונים! 💣',
     speech:
-      'קרב ראש בראש! נופפו בידיים מהר כדי לשגר מכות ברק אל היריב! הראשון שמוריד ליריב את מד החיים לאפס אחוזים — מנצח! מוכנים?',
-    display: 'נופפו בידיים מהר ושגרו מכות ברק אל היריב! הראשון שמוריד ליריב את מד החיים ל-0% — מנצח!',
+      'קרב רימונים ופצצות! געו או הכו ברימונים ובפצצות שבצד שלכם כדי לזרוק אותם על היריב! כל פגיעה מורידה ליריב קצת חיים עד שיורדים לאפס אחוזים! מוכנים?',
+    display: 'הכו או לחצו על הרימונים והפצצות בצד שלכם כדי לזרוק ליריב — מורידים חיים בהדרגה עד 0%!',
     gradient: 'from-rose-600/95 via-red-700/95 to-amber-600/95',
   },
   hanukkahhunt: {
@@ -693,12 +693,13 @@ export const GameBriefingTutorial: React.FC<GameBriefingTutorialProps> = ({
 
         drawVirtualHand(ctx, hx, hy, 'rgba(56, 189, 248, 0.85)');
       } else if (mode === 'duel') {
-        const cycle = t % 4.0;
-        const rightHp = Math.max(0, Math.round(100 - (cycle / 4.0) * 100));
-        const leftHp = Math.max(36, Math.round(100 - (cycle / 4.0) * 52));
+        const cycle = t % 3.2;
+        const hitsCount = Math.floor(t / 3.2) % 6;
+        const rightHp = Math.max(0, 100 - hitsCount * 4 - (cycle > 2.45 ? 4 : 0));
+        const leftHp = Math.max(0, 100 - Math.floor(hitsCount / 2) * 4);
 
         // Center split divider
-        ctx.strokeStyle = 'rgba(251, 191, 36, 0.75)';
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.8)';
         ctx.lineWidth = 3;
         ctx.beginPath();
         ctx.moveTo(230, 8);
@@ -728,34 +729,67 @@ export const GameBriefingTutorial: React.FC<GameBriefingTutorialProps> = ({
         drawHpBar(28, leftHp, 'שמאל');
         drawHpBar(267, rightHp, 'ימין');
 
-        // Rapidly waving hands on left & right
-        const waveL = Math.sin(t * 16) * 24;
-        const waveR = Math.cos(t * 15) * 22;
-        drawVirtualHand(ctx, 90 + waveL, 128, 'rgba(56, 189, 248, 0.9)');
-        drawVirtualHand(ctx, 370 - waveR, 128, 'rgba(251, 146, 60, 0.9)');
-
-        // Flying lightning orbs crossing divider
-        const boltP = (t * 1.4) % 1;
-        const bx1 = 105 + boltP * 265;
-        const by1 = 122 - Math.sin(boltP * Math.PI) * 22;
-        ctx.strokeStyle = '#38BDF8';
-        ctx.lineWidth = 4;
+        // Waiting bomb on right side
+        ctx.fillStyle = '#1E293B';
+        ctx.strokeStyle = '#FB923C';
+        ctx.lineWidth = 2.5;
         ctx.beginPath();
-        ctx.moveTo(bx1, by1);
-        ctx.lineTo(bx1 - 24, by1 + Math.sin(t * 35) * 8);
-        ctx.lineTo(bx1 - 44, by1 - Math.sin(t * 35) * 6);
+        ctx.arc(365, 134, 17, 0, Math.PI * 2);
+        ctx.fill();
         ctx.stroke();
 
-        ctx.fillStyle = '#FEF9C3';
-        ctx.beginPath();
-        ctx.arc(bx1, by1, 10, 0, Math.PI * 2);
-        ctx.fill();
+        // Left hand hits grenade -> grenade arcs across divider -> explodes on right!
+        const hitTime = 0.85;
+        const impactTime = 2.45;
+        const hx = cycle < hitTime ? 55 + (cycle / hitTime) * 55 : 110;
+        const hy = 132;
+        drawVirtualHand(ctx, hx, hy, 'rgba(56, 189, 248, 0.9)');
 
-        if (boltP > 0.85) {
-          ctx.font = '800 20px Fredoka, sans-serif';
+        if (cycle < hitTime) {
+          // Olive green grenade waiting on left
+          ctx.strokeStyle = '#38BDF8';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(110, 132, 23, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.fillStyle = '#4D7C0F';
+          ctx.strokeStyle = '#BEF264';
+          ctx.beginPath();
+          ctx.ellipse(110, 134, 13, 16, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else if (cycle < impactTime) {
+          const p = (cycle - hitTime) / (impactTime - hitTime);
+          const gx = 110 + p * 240;
+          const gy = 132 - Math.sin(p * Math.PI) * 52;
+          ctx.save();
+          ctx.translate(gx, gy);
+          ctx.rotate(p * 8);
+          ctx.fillStyle = '#4D7C0F';
+          ctx.strokeStyle = '#BEF264';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 14, 17, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        } else {
+          const ep = (cycle - impactTime) / (3.2 - impactTime);
+          for (let i = 0; i < 12; i++) {
+            const a = (i / 12) * Math.PI * 2;
+            ctx.fillStyle = i % 2 === 0 ? '#F97316' : '#FACC15';
+            ctx.globalAlpha = Math.max(0, 1 - ep);
+            ctx.beginPath();
+            ctx.arc(350 + Math.cos(a) * ep * 42, 130 + Math.sin(a) * ep * 36, 4.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.globalAlpha = Math.max(0, 1 - ep * 0.7);
+          ctx.font = '800 22px Fredoka, sans-serif';
           ctx.fillStyle = '#FB7185';
           ctx.textAlign = 'center';
-          ctx.fillText('-4%', 370, 86);
+          ctx.fillText('-4% 💥', 350, 92 - ep * 16);
+          ctx.globalAlpha = 1;
         }
       } else if (mode === 'hanukkahhunt') {
         const items = [

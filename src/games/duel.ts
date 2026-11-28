@@ -2,22 +2,32 @@ import { soundEngine } from '../audio/soundEngine';
 import { PlayerScores, PlayerSide } from '../types/game';
 import { MotionDetector } from '../vision/motionDetector';
 
-interface LightningBolt {
-  attacker: PlayerSide;
-  target: PlayerSide;
+type ProjectileKind = 'grenade' | 'bomb';
+
+interface ProjectileItem {
+  id: number;
+  ownerSide: PlayerSide;
+  targetSide: PlayerSide;
+  kind: ProjectileKind;
+  damage: number;
+  state: 'waiting' | 'flying';
   x: number; // normalized 0..1
   y: number; // normalized 0..1
   startX: number;
   startY: number;
   targetX: number;
   targetY: number;
-  progress: number; // 0..1
-  speed: number;
-  seed: number;
-  radiusPx: number;
+  progress: number; // 0..1 while flying
+  flightSpeed: number;
+  radius: number; // normalized to canvas width
+  rotation: number;
+  rotSpeed: number;
+  bobPhase: number;
+  spawnGrace: number; // seconds before newly spawned item can trigger
+  mustExitHandFirst: boolean;
 }
 
-interface ImpactSpark {
+interface ExplosionParticle {
   x: number;
   y: number;
   vx: number;
@@ -25,13 +35,14 @@ interface ImpactSpark {
   size: number;
   color: string;
   alpha: number;
+  decay: number;
 }
 
-interface ElectricFlashArc {
+interface ShockwaveRing {
   x: number;
   y: number;
-  angle: number;
-  length: number;
+  radius: number;
+  maxRadius: number;
   color: string;
   alpha: number;
 }
@@ -46,105 +57,146 @@ interface FloatingDamage {
 }
 
 export class DuelGame {
-  private bolts: LightningBolt[] = [];
-  private sparks: ImpactSpark[] = [];
-  private arcs: ElectricFlashArc[] = [];
+  private items: ProjectileItem[] = [];
+  private particles: ExplosionParticle[] = [];
+  private rings: ShockwaveRing[] = [];
   private popups: FloatingDamage[] = [];
 
-  private charge: Record<PlayerSide, number> = { left: 0, right: 0 };
-  private fireCooldown: Record<PlayerSide, number> = { left: 0, right: 0 };
-  private powerSmoothed: Record<PlayerSide, number> = { left: 0, right: 0 };
+  private nextId = 1;
+  private spawnCooldown: Record<PlayerSide, number> = { left: 0, right: 0 };
+  private throwCooldown: Record<PlayerSide, number> = { left: 0, right: 0 };
   private shakeTimer: Record<PlayerSide, number> = { left: 0, right: 0 };
   private hitFlash: Record<PlayerSide, number> = { left: 0, right: 0 };
-  private lastShootSfxMs: Record<PlayerSide, number> = { left: 0, right: 0 };
-  private handGrace: Record<PlayerSide, number> = { left: 0, right: 0 };
-  private lastHandPos: Record<PlayerSide, { normX: number; normY: number } | null> = { left: null, right: null };
   private koTriggered = false;
 
   public reset(): void {
-    this.bolts = [];
-    this.sparks = [];
-    this.arcs = [];
+    this.items = [];
+    this.particles = [];
+    this.rings = [];
     this.popups = [];
-    this.charge = { left: 0, right: 0 };
-    this.fireCooldown = { left: 0, right: 0 };
-    this.powerSmoothed = { left: 0, right: 0 };
+    this.nextId = 1;
+    this.spawnCooldown = { left: 0.1, right: 0.1 };
+    this.throwCooldown = { left: 0, right: 0 };
     this.shakeTimer = { left: 0, right: 0 };
     this.hitFlash = { left: 0, right: 0 };
-    this.lastShootSfxMs = { left: 0, right: 0 };
-    this.handGrace = { left: 0, right: 0 };
-    this.lastHandPos = { left: null, right: null };
     this.koTriggered = false;
+
+    // Seed 2 ready projectiles on each half immediately so players can throw right away
+    this.spawnProjectile('left', null);
+    this.spawnProjectile('left', null);
+    this.spawnProjectile('right', null);
+    this.spawnProjectile('right', null);
   }
 
   public isKnockout(): boolean {
     return this.koTriggered;
   }
 
-  private launchLightningBolt(attacker: PlayerSide, motion: MotionDetector): void {
-    const target: PlayerSide = attacker === 'left' ? 'right' : 'left';
-    const handPos = motion.getPrimaryHandPos(attacker) || this.lastHandPos[attacker];
+  private spawnProjectile(side: PlayerSide, handPos: { normX: number; normY: number } | null): void {
+    const isHeavyBomb = Math.random() < 0.25;
+    const kind: ProjectileKind = isHeavyBomb ? 'bomb' : 'grenade';
+    const damage = isHeavyBomb ? 6 : 4; // Paced damage (25 grenades or ~17 bombs for KO so HP doesn't run out too fast)
+    const targetSide: PlayerSide = side === 'left' ? 'right' : 'left';
 
-    const startX = handPos ? handPos.normX : attacker === 'left' ? 0.25 : 0.75;
-    const startY = handPos ? Math.max(0.24, Math.min(0.84, handPos.normY)) : 0.42 + Math.random() * 0.3;
-    const targetX = target === 'left' ? 0.14 + Math.random() * 0.22 : 0.64 + Math.random() * 0.22;
-    const targetY = 0.28 + Math.random() * 0.46;
+    let chosenX = side === 'left' ? 0.25 : 0.75;
+    let chosenY = 0.5;
 
-    this.bolts.push({
-      attacker,
-      target,
-      x: startX,
-      y: startY,
-      startX,
-      startY,
-      targetX,
-      targetY,
-      progress: 0,
-      speed: 2.65 + Math.random() * 0.45, // snappy flight across center divider
-      seed: Math.random() * 1000,
-      radiusPx: 20,
-    });
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const candX = side === 'left' ? 0.11 + Math.random() * 0.30 : 0.59 + Math.random() * 0.30;
+      const candY = 0.28 + Math.random() * 0.48;
 
-    const nowMs = performance.now();
-    if (nowMs - this.lastShootSfxMs[attacker] > 140) {
-      this.lastShootSfxMs[attacker] = nowMs;
-      soundEngine.playLightningShoot(attacker);
+      const farFromHand =
+        !handPos || Math.hypot(candX - handPos.normX, candY - handPos.normY) >= 0.15;
+      const farFromOthers = this.items
+        .filter((it) => it.ownerSide === side && it.state === 'waiting')
+        .every((it) => Math.hypot(candX - it.x, candY - it.y) >= 0.13);
+
+      chosenX = candX;
+      chosenY = candY;
+      if (farFromHand && farFromOthers) {
+        break;
+      }
     }
+
+    this.items.push({
+      id: this.nextId++,
+      ownerSide: side,
+      targetSide,
+      kind,
+      damage,
+      state: 'waiting',
+      x: chosenX,
+      y: chosenY,
+      startX: chosenX,
+      startY: chosenY,
+      targetX: chosenX,
+      targetY: chosenY,
+      progress: 0,
+      flightSpeed: isHeavyBomb ? 1.5 : 1.75,
+      radius: isHeavyBomb ? 0.044 : 0.04,
+      rotation: (Math.random() - 0.5) * 0.3,
+      rotSpeed: (Math.random() - 0.5) * 1.5,
+      bobPhase: Math.random() * Math.PI * 2,
+      spawnGrace: 0.25,
+      mustExitHandFirst:
+        handPos !== null && Math.hypot(chosenX - handPos.normX, chosenY - handPos.normY) < 0.14,
+    });
   }
 
-  private spawnImpactBurst(xPx: number, yPx: number, attacker: PlayerSide): void {
-    const primary = attacker === 'left' ? '#38BDF8' : '#FB923C';
-    const accent = '#FEF08A';
+  private launchProjectile(item: ProjectileItem): void {
+    item.state = 'flying';
+    item.progress = 0;
+    item.startX = item.x;
+    item.startY = item.y;
+    item.targetX =
+      item.targetSide === 'left'
+        ? 0.12 + Math.random() * 0.28
+        : 0.60 + Math.random() * 0.28;
+    item.targetY = 0.28 + Math.random() * 0.46;
+    item.rotSpeed = item.ownerSide === 'left' ? 8.5 : -8.5;
 
-    for (let i = 0; i < 18; i++) {
-      const a = (i / 18) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
-      const speed = 150 + Math.random() * 280;
-      this.sparks.push({
+    soundEngine.playSugarThrow();
+  }
+
+  private spawnExplosion(xPx: number, yPx: number, damage: number, kind: ProjectileKind): void {
+    const ringColor = kind === 'bomb' ? '#F97316' : '#FACC15';
+    this.rings.push({
+      x: xPx,
+      y: yPx,
+      radius: 14,
+      maxRadius: kind === 'bomb' ? 115 : 88,
+      color: ringColor,
+      alpha: 0.95,
+    });
+
+    const count = kind === 'bomb' ? 28 : 20;
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.28;
+      const sp = 110 + Math.random() * (kind === 'bomb' ? 290 : 220);
+      const color =
+        i % 4 === 0
+          ? '#FEF08A'
+          : i % 4 === 1
+          ? '#F97316'
+          : i % 4 === 2
+          ? '#EF4444'
+          : '#475569';
+      this.particles.push({
         x: xPx,
         y: yPx,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed,
-        size: 3 + Math.random() * 5,
-        color: i % 3 === 0 ? '#FFFFFF' : i % 2 === 0 ? accent : primary,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 25,
+        size: 4 + Math.random() * 7,
+        color,
         alpha: 1,
-      });
-    }
-
-    for (let i = 0; i < 6; i++) {
-      this.arcs.push({
-        x: xPx,
-        y: yPx,
-        angle: (i / 6) * Math.PI * 2 + Math.random() * 0.4,
-        length: 45 + Math.random() * 55,
-        color: i % 2 === 0 ? '#FFFFFF' : primary,
-        alpha: 1,
+        decay: 1.5 + Math.random() * 0.7,
       });
     }
 
     this.popups.push({
       x: xPx,
-      y: yPx - 24,
-      text: '-4%',
+      y: yPx - 22,
+      text: `-${damage}% 💥`,
       color: '#FB7185',
       alpha: 1,
       vy: -85,
@@ -159,96 +211,131 @@ export class DuelGame {
     scores: PlayerScores
   ): boolean {
     let hpChanged = false;
+    const aspect = width / Math.max(1, height);
 
-    // 1. Decay hit shake & flash timers
     (['left', 'right'] as PlayerSide[]).forEach((side) => {
       this.shakeTimer[side] = Math.max(0, this.shakeTimer[side] - dt);
-      this.hitFlash[side] = Math.max(0, this.hitFlash[side] - dt * 3.2);
-      this.fireCooldown[side] = Math.max(0, this.fireCooldown[side] - dt);
-    });
+      this.hitFlash[side] = Math.max(0, this.hitFlash[side] - dt * 3.0);
+      this.throwCooldown[side] = Math.max(0, this.throwCooldown[side] - dt);
 
-    // 2. Measure active hand waving speed on each half -> charge and fire ONLY when player actively moves hand
-    (['left', 'right'] as PlayerSide[]).forEach((side) => {
       if (this.koTriggered) return;
 
-      const liveHand = motion.getPrimaryHandPos(side);
-      if (liveHand) {
-        this.lastHandPos[side] = liveHand;
-        this.handGrace[side] = 0.35; // brief blur grace so rapid hand motion never drops mid-swing
-      } else {
-        this.handGrace[side] = Math.max(0, this.handGrace[side] - dt);
-      }
+      const waitingCount = this.items.filter(
+        (it) => it.ownerSide === side && it.state === 'waiting'
+      ).length;
 
-      const hasHand = liveHand !== null || this.handGrace[side] > 0;
-      const rawSpeed = hasHand ? motion.getHalfSpeedScore(side) : 0;
-      this.powerSmoothed[side] += (rawSpeed - this.powerSmoothed[side]) * Math.min(1, dt * 14);
-
-      if (hasHand && rawSpeed > 0.12) {
-        const chargeRate = 1.6 + rawSpeed * 3.8;
-        this.charge[side] += chargeRate * dt;
-      } else {
-        this.charge[side] = Math.max(0, this.charge[side] - dt * 0.85);
-      }
-
-      if (hasHand && this.charge[side] >= 1.0 && this.fireCooldown[side] <= 0) {
-        this.charge[side] -= 1.0;
-        this.fireCooldown[side] = 0.16;
-        this.launchLightningBolt(side, motion);
+      if (waitingCount < 3) {
+        this.spawnCooldown[side] -= dt;
+        if (this.spawnCooldown[side] <= 0) {
+          this.spawnProjectile(side, motion.getPrimaryHandPos(side));
+          this.spawnCooldown[side] = 0.8;
+        }
       }
     });
 
-    // 3. Advance flying lightning orbs across the center divider & apply -4% damage on impact
-    const activeBolts: LightningBolt[] = [];
-    for (const bolt of this.bolts) {
-      bolt.progress += bolt.speed * dt;
-      // Slight electric curve in flight
-      const arcLift = Math.sin(bolt.progress * Math.PI) * 0.08;
-      bolt.x = bolt.startX + (bolt.targetX - bolt.startX) * bolt.progress;
-      bolt.y = bolt.startY + (bolt.targetY - bolt.startY) * bolt.progress - arcLift;
+    const activeItems: ProjectileItem[] = [];
 
-      if (bolt.progress >= 1.0) {
-        if (!this.koTriggered) {
-          scores[bolt.target] = Math.max(0, scores[bolt.target] - 4);
-          hpChanged = true;
-          this.shakeTimer[bolt.target] = 0.28;
-          this.hitFlash[bolt.target] = 1.0;
-          soundEngine.playLightningHit();
-          this.spawnImpactBurst(bolt.targetX * width, bolt.targetY * height, bolt.attacker);
+    for (const item of this.items) {
+      if (item.state === 'waiting') {
+        item.bobPhase += dt * 3.4;
+        item.spawnGrace = Math.max(0, item.spawnGrace - dt);
+        const drawY = item.y + Math.sin(item.bobPhase) * 0.012;
+        const rx = item.radius * 1.65;
+        const ry = item.radius * aspect * 1.65;
 
-          if (scores[bolt.target] <= 0) {
-            this.koTriggered = true;
+        if (item.mustExitHandFirst) {
+          const handPos = motion.getPrimaryHandPos(item.ownerSide);
+          const stillInside =
+            handPos !== null &&
+            Math.abs(handPos.normX - item.x) < rx * 1.05 &&
+            Math.abs(handPos.normY - drawY) < ry * 1.05;
+          if (!stillInside) {
+            item.mustExitHandFirst = false;
           }
         }
-        continue;
+
+        if (!this.koTriggered && item.spawnGrace <= 0 && this.throwCooldown[item.ownerSide] <= 0) {
+          const selectRes = motion.checkIntentionalSelect(item.ownerSide, item.x, drawY, rx, ry);
+          const sweepHit = !item.mustExitHandFirst && motion.getRegionMotion(item.x, drawY, rx, ry) > 0.25;
+          const allowedSelect = selectRes.hit && (!selectRes.viaHand || !item.mustExitHandFirst);
+
+          if (allowedSelect || sweepHit) {
+            item.y = drawY;
+            this.throwCooldown[item.ownerSide] = 0.15;
+            this.launchProjectile(item);
+          }
+        }
+
+        activeItems.push(item);
+      } else {
+        item.progress += item.flightSpeed * dt;
+        item.rotation += item.rotSpeed * dt;
+
+        const arcLift = Math.sin(Math.min(1, item.progress) * Math.PI) * 0.16;
+        item.x = item.startX + (item.targetX - item.startX) * item.progress;
+        item.y = item.startY + (item.targetY - item.startY) * item.progress - arcLift;
+
+        // Smoke & fuse spark trail while flying across divider
+        if (this.particles.length < 140) {
+          this.particles.push({
+            x: item.x * width + (Math.random() - 0.5) * 8,
+            y: item.y * height + (Math.random() - 0.5) * 8,
+            vx: (Math.random() - 0.5) * 35,
+            vy: -25 - Math.random() * 25,
+            size: 3.5 + Math.random() * 4.5,
+            color: Math.random() < 0.45 ? '#FACC15' : '#94A3B8',
+            alpha: 0.85,
+            decay: 2.6,
+          });
+        }
+
+        if (item.progress >= 1.0) {
+          if (!this.koTriggered) {
+            scores[item.targetSide] = Math.max(0, scores[item.targetSide] - item.damage);
+            hpChanged = true;
+            this.shakeTimer[item.targetSide] = 0.3;
+            this.hitFlash[item.targetSide] = 1.0;
+            soundEngine.playBomb();
+            this.spawnExplosion(item.targetX * width, item.targetY * height, item.damage, item.kind);
+
+            if (scores[item.targetSide] <= 0) {
+              this.koTriggered = true;
+            }
+          }
+          continue;
+        }
+
+        activeItems.push(item);
       }
-
-      activeBolts.push(bolt);
     }
-    this.bolts = activeBolts;
 
-    // 4. Update impact sparks, jagged shock arcs & floating -4% popups
-    const activeSparks: ImpactSpark[] = [];
-    for (const s of this.sparks) {
-      s.x += s.vx * dt;
-      s.y += s.vy * dt;
-      s.vx *= 0.94;
-      s.vy *= 0.94;
-      s.alpha -= 2.3 * dt;
-      if (s.alpha > 0.03) activeSparks.push(s);
+    this.items = activeItems;
+
+    // Update shockwave rings
+    const activeRings: ShockwaveRing[] = [];
+    for (const r of this.rings) {
+      r.radius += (r.maxRadius - r.radius) * Math.min(1, dt * 11);
+      r.alpha -= 2.4 * dt;
+      if (r.alpha > 0.03) activeRings.push(r);
     }
-    this.sparks = activeSparks;
+    this.rings = activeRings;
 
-    const activeArcs: ElectricFlashArc[] = [];
-    for (const a of this.arcs) {
-      a.alpha -= 3.2 * dt;
-      if (a.alpha > 0.03) activeArcs.push(a);
+    // Update explosion particles
+    const activeParticles: ExplosionParticle[] = [];
+    for (const p of this.particles) {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 220 * dt;
+      p.alpha -= p.decay * dt;
+      if (p.alpha > 0.03) activeParticles.push(p);
     }
-    this.arcs = activeArcs;
+    this.particles = activeParticles;
 
+    // Update floating -4% / -6% popups
     const activePopups: FloatingDamage[] = [];
     for (const pop of this.popups) {
       pop.y += pop.vy * dt;
-      pop.alpha -= 1.55 * dt;
+      pop.alpha -= 1.4 * dt;
       if (pop.alpha > 0.03) activePopups.push(pop);
     }
     this.popups = activePopups;
@@ -260,154 +347,216 @@ export class DuelGame {
     const now = performance.now();
     const halfW = width / 2;
 
-    // 1. Clean per-side hit flash & bottom charge bar (keeps webcam players 100% clear without clutter)
+    // 1. Per-side hit flash & crisp prompt bar
     (['left', 'right'] as PlayerSide[]).forEach((side) => {
       const isLeft = side === 'left';
       const xStart = isLeft ? 0 : halfW;
-      const shakeAmt = this.shakeTimer[side] > 0 ? Math.sin(now * 0.09) * 6 * (this.shakeTimer[side] / 0.28) : 0;
-      const shakeY = this.shakeTimer[side] > 0 ? Math.cos(now * 0.11) * 4 * (this.shakeTimer[side] / 0.28) : 0;
+      const shakeAmt =
+        this.shakeTimer[side] > 0 ? Math.sin(now * 0.09) * 6 * (this.shakeTimer[side] / 0.3) : 0;
 
       ctx.save();
       ctx.beginPath();
       ctx.rect(xStart, 0, halfW, height);
       ctx.clip();
 
-      // Subtle red edge flash only when struck by opponent's bolt
       if (this.hitFlash[side] > 0.02) {
         ctx.strokeStyle = `rgba(244, 63, 94, ${this.hitFlash[side] * 0.85})`;
         ctx.lineWidth = 10;
         ctx.strokeRect(xStart + 5, 5, halfW - 10, height - 10);
       }
 
-      // Clean Visual Charge Bar near bottom center of each half
-      const auraColor = isLeft ? '56, 189, 248' : '251, 146, 60';
       const centerX = xStart + halfW / 2 + shakeAmt;
-      const barW = Math.min(200, halfW * 0.55);
-      const barH = 12;
-      const bx = centerX - barW / 2;
-      const by = height - 42 + shakeY;
-
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
-      ctx.strokeStyle = `rgba(${auraColor}, 0.7)`;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.roundRect(bx, by, barW, barH, 6);
-      ctx.fill();
-      ctx.stroke();
-
-      const fillRatio = Math.max(0.0, Math.min(1, this.charge[side]));
-      if (fillRatio > 0.01) {
-        ctx.fillStyle = isLeft ? '#38BDF8' : '#FACC15';
-        ctx.beginPath();
-        ctx.roundRect(bx + 2, by + 2, (barW - 4) * fillRatio, barH - 4, 4);
-        ctx.fill();
-      }
-
-      const labelFontSize = Math.max(11, Math.min(14, Math.round(halfW * 0.075)));
+      const labelFontSize = Math.max(11, Math.min(14, Math.round(halfW * 0.065)));
       ctx.font = `700 ${labelFontSize}px Rubik, sans-serif`;
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#F8FAFC';
-      ctx.fillText('נופפו יד מהר לשליחת מכת ברק! ⚡', centerX, by - 10, halfW * 0.9);
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(9, 18, 44, 0.9)';
+      const hint = 'הכו או לחצו על הרימון והפצצה כדי לזרוק ליריב! 💣';
+      ctx.strokeText(hint, centerX, height - 22, halfW * 0.92);
+      ctx.fillStyle = '#FEF08A';
+      ctx.fillText(hint, centerX, height - 22, halfW * 0.92);
 
       ctx.restore();
     });
 
-    // 2. Draw flying crackling energy orbs & jagged lightning tails crossing the center divider
-    for (const bolt of this.bolts) {
-      const bx = bolt.x * width;
-      const by = bolt.y * height;
-      const isLeftAttacker = bolt.attacker === 'left';
-      const mainColor = isLeftAttacker ? '#38BDF8' : '#FB923C';
-      const coreColor = '#FEF9C3';
+    // 2. Draw waiting & flying grenades/bombs
+    for (const item of this.items) {
+      const cx = item.x * width;
+      const cy =
+        (item.state === 'waiting' ? item.y + Math.sin(item.bobPhase) * 0.012 : item.y) * height;
+      const scale =
+        item.state === 'flying'
+          ? 1 + Math.sin(Math.min(1, item.progress) * Math.PI) * 0.38
+          : 1;
+      const r = Math.max(19, item.radius * width) * scale;
 
-      // Direction vector backward for trailing lightning bolt tail
-      const dx = (bolt.targetX - bolt.startX) * width;
-      const dy = (bolt.targetY - bolt.startY) * height;
-      const dist = Math.max(1, Math.hypot(dx, dy));
-      const ux = dx / dist;
-      const uy = dy / dist;
-      const px = -uy;
-      const py = ux;
-
-      // Crackling jagged lightning tail (zero shadowBlur for crisp 60fps mobile performance)
       ctx.save();
-      ctx.strokeStyle = mainColor;
-      ctx.lineWidth = 7;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.beginPath();
-      ctx.moveTo(bx, by);
-      const tailSegments = 5;
-      for (let s = 1; s <= tailSegments; s++) {
-        const backDist = s * 19;
-        const jitter = Math.sin(now * 0.045 + bolt.seed + s * 2.1) * 14;
-        ctx.lineTo(bx - ux * backDist + px * jitter, by - uy * backDist + py * jitter);
+      ctx.translate(cx, cy);
+
+      // Clear glowing target ring when waiting on player's side
+      if (item.state === 'waiting') {
+        const pulse = 1 + Math.sin(now * 0.009 + item.id) * 0.08;
+        const ringColor = item.ownerSide === 'left' ? '#38BDF8' : '#FACC15';
+        ctx.strokeStyle = ringColor;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 1.28 * pulse, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle =
+          item.ownerSide === 'left' ? 'rgba(56, 189, 248, 0.16)' : 'rgba(250, 204, 21, 0.16)';
+        ctx.fill();
       }
-      ctx.stroke();
 
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-
-      // Glowing Lightning Energy Orb head
-      const orbAura = ctx.createRadialGradient(bx, by, 3, bx, by, bolt.radiusPx * 1.9);
-      orbAura.addColorStop(0, '#FFFFFF');
-      orbAura.addColorStop(0.35, coreColor);
-      orbAura.addColorStop(0.7, mainColor);
-      orbAura.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = orbAura;
-      ctx.beginPath();
-      ctx.arc(bx, by, bolt.radiusPx * 1.9, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(bx, by, bolt.radiusPx * 0.45, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.rotate(item.rotation);
+      if (item.kind === 'grenade') {
+        this.drawGrenade(ctx, r, now);
+      } else {
+        this.drawHeavyBomb(ctx, r, now);
+      }
       ctx.restore();
+
+      // Subtle damage pill badge under waiting projectile
+      if (item.state === 'waiting') {
+        ctx.save();
+        ctx.font = '800 12px Fredoka, Rubik, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = 'rgba(9, 18, 44, 0.92)';
+        const badge = `-${item.damage}%`;
+        ctx.strokeText(badge, cx, cy + r * 1.35);
+        ctx.fillStyle = item.kind === 'bomb' ? '#FB923C' : '#FEF08A';
+        ctx.fillText(badge, cx, cy + r * 1.35);
+        ctx.restore();
+      }
     }
 
-    // 3. Draw jagged electric impact arcs
-    for (const arc of this.arcs) {
+    // 3. Draw shockwave rings
+    for (const ring of this.rings) {
       ctx.save();
-      ctx.globalAlpha = Math.max(0, arc.alpha);
-      ctx.translate(arc.x, arc.y);
-      ctx.rotate(arc.angle);
-      ctx.strokeStyle = arc.color;
-      ctx.lineWidth = 4;
+      ctx.globalAlpha = Math.max(0, ring.alpha);
+      ctx.strokeStyle = ring.color;
+      ctx.lineWidth = 5;
       ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(arc.length * 0.35, -9);
-      ctx.lineTo(arc.length * 0.68, 8);
-      ctx.lineTo(arc.length, -3);
+      ctx.arc(ring.x, ring.y, ring.radius, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
 
-    // 4. Draw electric impact sparks
-    for (const s of this.sparks) {
+    // 4. Draw explosion particles
+    for (const p of this.particles) {
       ctx.save();
-      ctx.globalAlpha = Math.max(0, s.alpha);
-      ctx.fillStyle = s.color;
+      ctx.globalAlpha = Math.max(0, p.alpha);
+      ctx.fillStyle = p.color;
       ctx.beginPath();
-      ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
 
-    // 5. Draw -4% floating damage popups
+    // 5. Draw floating damage popups
     for (const pop of this.popups) {
       ctx.save();
       ctx.globalAlpha = Math.max(0, pop.alpha);
-      ctx.font = '800 36px Fredoka, Rubik, sans-serif';
+      ctx.font = '800 34px Fredoka, Rubik, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineWidth = 5;
-      ctx.strokeStyle = 'rgba(9, 18, 44, 0.9)';
+      ctx.strokeStyle = 'rgba(9, 18, 44, 0.92)';
       ctx.strokeText(pop.text, pop.x, pop.y);
       ctx.fillStyle = pop.color;
       ctx.fillText(pop.text, pop.x, pop.y);
       ctx.restore();
     }
+  }
+
+  private drawGrenade(ctx: CanvasRenderingContext2D, r: number, now: number): void {
+    // Top cap & safety lever
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillRect(-r * 0.22, -r * 1.04, r * 0.44, r * 0.28);
+    ctx.strokeStyle = '#E2E8F0';
+    ctx.lineWidth = Math.max(2, r * 0.08);
+    ctx.beginPath();
+    ctx.arc(-r * 0.36, -r * 0.88, r * 0.2, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Olive-green pineapple grenade body
+    const bodyGrad = ctx.createRadialGradient(-r * 0.25, -r * 0.2, r * 0.1, 0, r * 0.08, r);
+    bodyGrad.addColorStop(0, '#84CC16');
+    bodyGrad.addColorStop(0.55, '#4D7C0F');
+    bodyGrad.addColorStop(1, '#1A2E05');
+    ctx.fillStyle = bodyGrad;
+    ctx.strokeStyle = '#BEF264';
+    ctx.lineWidth = Math.max(2, r * 0.07);
+    ctx.beginPath();
+    ctx.ellipse(0, r * 0.1, r * 0.74, r * 0.88, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Segmented waffle grid lines
+    ctx.strokeStyle = 'rgba(26, 46, 5, 0.65)';
+    ctx.lineWidth = Math.max(1.5, r * 0.06);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.66, -r * 0.15);
+    ctx.lineTo(r * 0.66, -r * 0.15);
+    ctx.moveTo(-r * 0.72, r * 0.2);
+    ctx.lineTo(r * 0.72, r * 0.2);
+    ctx.moveTo(-r * 0.54, r * 0.54);
+    ctx.lineTo(r * 0.54, r * 0.54);
+    ctx.moveTo(0, -r * 0.72);
+    ctx.lineTo(0, r * 0.92);
+    ctx.stroke();
+
+    // Glowing spark on top
+    const pulse = 0.85 + Math.sin(now * 0.025) * 0.25;
+    ctx.fillStyle = '#FACC15';
+    ctx.beginPath();
+    ctx.arc(r * 0.3, -r * 1.02, r * 0.2 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  private drawHeavyBomb(ctx: CanvasRenderingContext2D, r: number, now: number): void {
+    // Curved fuse
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = Math.max(3, r * 0.12);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.75);
+    ctx.quadraticCurveTo(r * 0.35, -r * 1.18, r * 0.58, -r * 0.96);
+    ctx.stroke();
+
+    // Sparkling fuse tip
+    const pulse = 0.85 + Math.sin(now * 0.03) * 0.25;
+    ctx.fillStyle = '#FACC15';
+    ctx.beginPath();
+    ctx.arc(r * 0.6, -r * 0.96, r * 0.24 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#EF4444';
+    ctx.beginPath();
+    ctx.arc(r * 0.6, -r * 0.96, r * 0.12 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Heavy iron sphere
+    const bombGrad = ctx.createRadialGradient(-r * 0.28, -r * 0.28, r * 0.1, 0, 0, r);
+    bombGrad.addColorStop(0, '#64748B');
+    bombGrad.addColorStop(0.5, '#1E293B');
+    bombGrad.addColorStop(1, '#020617');
+    ctx.fillStyle = bombGrad;
+    ctx.strokeStyle = '#FB923C';
+    ctx.lineWidth = Math.max(2.5, r * 0.08);
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.88, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Fiery flame emblem in center
+    ctx.fillStyle = '#F97316';
+    ctx.beginPath();
+    ctx.arc(0, r * 0.06, r * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FEF08A';
+    ctx.beginPath();
+    ctx.arc(0, r * 0.1, r * 0.14, 0, Math.PI * 2);
+    ctx.fill();
   }
 }

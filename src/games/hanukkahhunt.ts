@@ -200,9 +200,9 @@ export class HanukkahHuntGame {
     scores: PlayerScores
   ): boolean {
     let scoreChanged = false;
-    const aspect = width / Math.max(1, height);
-    const rx = 0.056;
-    const ry = 0.056 * aspect;
+    const cardRadius = Math.max(22, Math.min(width * 0.044, height * 0.088));
+    const rx = (cardRadius * 1.18) / Math.max(1, width);
+    const ry = (cardRadius * 1.18) / Math.max(1, height);
 
     (['left', 'right'] as PlayerSide[]).forEach((side) => {
       const board = this.boards[side];

@@ -260,7 +260,7 @@ export const VictoryScreen: React.FC<VictoryScreenProps> = ({
           </h1>
           <p className="landscape-victory-subtitle text-sm sm:text-lg text-sky-100 font-medium">
             {isKnockout
-              ? 'ניצחון בנוקאאוט מוחץ בדו-קרב האלופים!'
+              ? 'ניצחון בנוקאאוט מוחץ בדו-קרב הפצצות והרימונים!'
               : `תוצאות האליפות לאחר ${result.duration} שניות`}
           </p>
         </div>
@@ -321,6 +321,7 @@ export const VictoryScreen: React.FC<VictoryScreenProps> = ({
             onClick={() => {
               leavingViaActionRef.current = true;
               soundEngine.stopSpeech();
+              soundEngine.stopFanfare();
               onPlayAgain();
             }}
             className="landscape-victory-btn relative z-[100] pointer-events-auto flex items-center gap-2 px-5 py-2.5 sm:px-6 sm:py-3 rounded-2xl bg-slate-800/95 hover:bg-slate-700 border-2 border-white/25 text-white font-bold text-base sm:text-xl transition-all cursor-pointer whitespace-nowrap"

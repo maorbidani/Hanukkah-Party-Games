@@ -132,6 +132,7 @@ export default function App() {
         window.clearTimeout(splashSafetyTimerRef.current);
       }
       soundEngine.stopBackgroundMusic();
+      soundEngine.stopMenuMelody();
       soundEngine.stopSpeech();
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((track) => track.stop());
@@ -140,13 +141,18 @@ export default function App() {
   }, [requestCamera]);
 
   const handleToggleMute = useCallback(() => {
-    setMuted((prev) => {
-      const next = !prev;
-      soundEngine.setMuted(next);
-      if (next) setIsIntroSpeaking(false);
-      return next;
-    });
-  }, []);
+    const next = !muted;
+    if (!next) {
+      soundEngine.unlock();
+    }
+    soundEngine.setMuted(next);
+    if (next) {
+      setIsIntroSpeaking(false);
+    } else if (screen === 'MENU' && !soundEngine.isSpeaking()) {
+      soundEngine.startMenuMelody();
+    }
+    setMuted(next);
+  }, [muted, screen]);
 
   const finishSplashToMenu = useCallback((sessionId: number) => {
     if (sessionId !== splashSessionRef.current) return;
@@ -160,12 +166,26 @@ export default function App() {
     setScreen('MENU');
   }, []);
 
-  // Speak welcoming announcer greeting automatically if browser allows, or immediately on entry click
+  // Play "ימי החנוכה" instrumental melody ONLY on the game selection menu after narration finishes
   useEffect(() => {
     if (screen === 'MENU') {
       void soundEngine.prefetchWebSpeech(['שלוש', 'שתיים', 'אחת', 'צא לדרך!']);
-      return;
+      soundEngine.stopBackgroundMusic();
+      let cancelled = false;
+      const unsubscribe = soundEngine.onCurrentSpeechEnd(() => {
+        if (!cancelled) {
+          soundEngine.startMenuMelody();
+        }
+      });
+      return () => {
+        cancelled = true;
+        unsubscribe();
+        soundEngine.stopMenuMelody();
+      };
     }
+
+    soundEngine.stopMenuMelody();
+
     if (screen !== 'SPLASH') return;
     const onFirstGesture = () => {
       soundEngine.unlock();
@@ -222,7 +242,7 @@ export default function App() {
     }
     soundEngine.unlock();
     soundEngine.stopSpeech();
-    soundEngine.startBackgroundMusic();
+    soundEngine.stopBackgroundMusic();
     setIsSplashSpeaking(false);
     setIsIntroSpeaking(false);
     if (cameraState.status === 'idle') {
@@ -234,7 +254,10 @@ export default function App() {
   const handleSkipIntroSpeech = useCallback(() => {
     soundEngine.stopSpeech();
     setIsIntroSpeaking(false);
-  }, []);
+    if (screen === 'MENU') {
+      soundEngine.startMenuMelody();
+    }
+  }, [screen]);
 
   const handleStartGame = useCallback(
     (selectedMode: GameMode) => {
@@ -293,6 +316,7 @@ export default function App() {
   }, [mode]);
 
   const handleBackToMenu = useCallback(() => {
+    soundEngine.unlock();
     soundEngine.stopSpeech();
     soundEngine.stopBackgroundMusic();
     setIsIntroSpeaking(false);

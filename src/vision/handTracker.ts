@@ -244,7 +244,10 @@ export class HandTracker {
       const side = sides[sIdx];
       const candidates = candidatesBySide[side];
       if (candidates.length === 0) {
-        delete this.prevRawPos[side];
+        const stale = this.prevRawPos[side];
+        if (stale && now - stale.time > 260) {
+          delete this.prevRawPos[side];
+        }
         continue;
       }
 
@@ -272,9 +275,10 @@ export class HandTracker {
       }
 
       const prevTracked = this.fingers.find((f) => f.side === side);
-      const elapsedSec = prevRaw ? Math.max(0.016, (now - prevRaw.time) / 1000) : Math.max(0.016, dt);
-      const instVx = prevRaw ? (chosen.rawX - prevRaw.x) / elapsedSec : 0;
-      const instVy = prevRaw ? (chosen.rawY - prevRaw.y) / elapsedSec : 0;
+      const validPrev = prevRaw && now - prevRaw.time < 260 ? prevRaw : null;
+      const elapsedSec = validPrev ? Math.max(0.016, (now - validPrev.time) / 1000) : Math.max(0.016, dt);
+      const instVx = validPrev ? (chosen.rawX - validPrev.x) / elapsedSec : 0;
+      const instVy = validPrev ? (chosen.rawY - validPrev.y) / elapsedSec : 0;
 
       // Use instantaneous velocity immediately (no past inertia lag on direction reversal!)
       const rawVx = instVx;

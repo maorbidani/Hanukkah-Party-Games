@@ -56,7 +56,7 @@ const GAME_TITLES: Record<GameMode, string> = {
   sugarwar: '❄️ מלחמת אבקת סוכר',
   simon: '💡 זיכרון אורות',
   sword: '⚔️ חרב המכבים',
-  duel: '🥊 דו-קרב האלופים',
+  duel: '💣 דו-קרב פצצות ורימונים',
   hanukkahhunt: '🔍 ציד חפצי החנוכה',
 };
 

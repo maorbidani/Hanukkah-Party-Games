@@ -42,6 +42,8 @@ function base64ToUint8Array(base64: string): Uint8Array {
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private bgMusicGain: GainNode | null = null;
+  private menuMelodyGain: GainNode | null = null;
+  private fanfareGain: GainNode | null = null;
   private muted: boolean = false;
   private lastSpinSoundTime: number = 0;
 
@@ -49,6 +51,9 @@ class SoundEngine {
   private bgMusicTimer: number | null = null;
   private bgMusicStep: number = 0;
   private bgMusicEnabled: boolean = false;
+  private menuMelodyTimer: number | null = null;
+  private menuMelodyStep: number = -1;
+  private menuMelodyEnabled: boolean = false;
   private musicDucked: boolean = false;
   private currentDuckLevel: number = 0.2;
 
@@ -245,6 +250,21 @@ class SoundEngine {
       this.bgMusicGain.connect(this.ctx.destination);
     }
 
+    if (!this.menuMelodyGain) {
+      this.menuMelodyGain = this.ctx.createGain();
+      this.menuMelodyGain.gain.setValueAtTime(
+        this.musicDucked ? this.currentDuckLevel : 1.0,
+        this.ctx.currentTime
+      );
+      this.menuMelodyGain.connect(this.ctx.destination);
+    }
+
+    if (!this.fanfareGain) {
+      this.fanfareGain = this.ctx.createGain();
+      this.fanfareGain.gain.setValueAtTime(1.0, this.ctx.currentTime);
+      this.fanfareGain.connect(this.ctx.destination);
+    }
+
     return this.ctx;
   }
 
@@ -253,23 +273,27 @@ class SoundEngine {
     if (ducked) {
       this.currentDuckLevel = duckLevel;
     }
-    if (!this.ctx || !this.bgMusicGain) return;
+    if (!this.ctx) return;
 
-    try {
-      const now = this.ctx.currentTime;
-      const targetGain = ducked ? this.currentDuckLevel : 1.0;
-      const rampSeconds = ducked ? 0.12 : 0.38;
-      this.bgMusicGain.gain.cancelScheduledValues(now);
-      this.bgMusicGain.gain.setValueAtTime(this.bgMusicGain.gain.value, now);
-      this.bgMusicGain.gain.linearRampToValueAtTime(targetGain, now + rampSeconds);
-    } catch {
-      // Ignore gain scheduling edge cases
-    }
+    const now = this.ctx.currentTime;
+    const targetGain = ducked ? this.currentDuckLevel : 1.0;
+    const rampSeconds = ducked ? 0.12 : 0.38;
+
+    [this.bgMusicGain, this.menuMelodyGain].forEach((gainNode) => {
+      if (!gainNode) return;
+      try {
+        gainNode.gain.cancelScheduledValues(now);
+        gainNode.gain.setValueAtTime(gainNode.gain.value, now);
+        gainNode.gain.linearRampToValueAtTime(targetGain, now + rampSeconds);
+      } catch {
+        // Ignore gain scheduling edge cases
+      }
+    });
   }
 
   public unlock(): void {
     this.initVoices();
-    this.ensureContext();
+    const ctx = this.ensureContext();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.resume();
@@ -277,6 +301,36 @@ class SoundEngine {
         // Ignore
       }
     }
+    if (ctx && this.menuMelodyEnabled && !this.muted && this.menuMelodyTimer === null && !this.isSpeakingFlag) {
+      this.startMenuMelody();
+    }
+  }
+
+  public stopFanfare(): void {
+    if (!this.ctx || !this.fanfareGain) return;
+    try {
+      this.fanfareGain.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+    this.fanfareGain = this.ctx.createGain();
+    this.fanfareGain.gain.setValueAtTime(1.0, this.ctx.currentTime);
+    this.fanfareGain.connect(this.ctx.destination);
+  }
+
+  private resetMenuMelodyGain(): void {
+    if (!this.ctx || !this.menuMelodyGain) return;
+    try {
+      this.menuMelodyGain.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+    this.menuMelodyGain = this.ctx.createGain();
+    this.menuMelodyGain.gain.setValueAtTime(
+      this.musicDucked ? this.currentDuckLevel : 1.0,
+      this.ctx.currentTime
+    );
+    this.menuMelodyGain.connect(this.ctx.destination);
   }
 
   public setMuted(muted: boolean): void {
@@ -284,6 +338,11 @@ class SoundEngine {
     if (muted) {
       this.stopSpeech();
       this.clearBgTimer();
+      this.clearMenuMelodyTimer();
+      this.resetMenuMelodyGain();
+      this.stopFanfare();
+    } else if (this.menuMelodyEnabled) {
+      this.startMenuMelody();
     } else if (this.bgMusicEnabled) {
       this.startBackgroundMusic();
     }
@@ -291,6 +350,10 @@ class SoundEngine {
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public isMenuMelodyEnabled(): boolean {
+    return this.menuMelodyEnabled;
   }
 
   private clearActiveSpeechTimersAndHandlers(cancelSynth: boolean): void {
@@ -865,12 +928,267 @@ class SoundEngine {
     }
   }
 
+  private clearMenuMelodyTimer(): void {
+    if (this.menuMelodyTimer !== null) {
+      window.clearInterval(this.menuMelodyTimer);
+      this.menuMelodyTimer = null;
+    }
+  }
+
+  /**
+   * Instrumental background arrangement of the classic Hanukkah song "ימי החנוכה"
+   * (A minor, 2/4 eighth-note grid, full A-A-B-B loop). Plays continuously only on the game selection screen.
+   */
+  public startMenuMelody(): void {
+    this.stopBackgroundMusic();
+    this.menuMelodyEnabled = true;
+    if (this.muted || this.menuMelodyTimer !== null) return;
+    if (typeof window === 'undefined') return;
+
+    this.menuMelodyStep = -1;
+
+    // Pitches in Hz (A minor + klezmer E7 harmonic leading tone G#4)
+    const E4 = 329.63;
+    const G4 = 392.0;
+    const Gs4 = 415.3;
+    const A4 = 440.0;
+    const B4 = 493.88;
+    const C5 = 523.25;
+    const D5 = 587.33;
+    const E5 = 659.25;
+    const F5 = 698.46;
+    const G5 = 783.99;
+    const A5 = 880.0;
+
+    type ChordSpec = { bass: number; notes: number[] };
+    const CHORDS: Record<'Am' | 'Dm' | 'C' | 'G' | 'G7' | 'E7', ChordSpec> = {
+      Am: { bass: 110.0, notes: [220.0, 261.63, 329.63] },
+      Dm: { bass: 146.83, notes: [293.66, 349.23, 440.0] },
+      C: { bass: 130.81, notes: [261.63, 329.63, 392.0] },
+      G: { bass: 98.0, notes: [196.0, 246.94, 293.66] },
+      G7: { bass: 98.0, notes: [196.0, 246.94, 293.66, 349.23] },
+      E7: { bass: 82.41, notes: [164.81, 207.65, 246.94, 293.66] },
+    };
+
+    // 16 bars x 4 eighth notes = 64 steps per A+B pass; A1, A2, B1, B2 -> 128 eighth-note steps
+    const buildPartA = (endPickup: number): Array<{ mel: number | null; dur: number; chord: ChordSpec }> => [
+      // Bar 1: יְ-מֵי הַ-חֲ-נֻ-כָּה (A A C C)
+      { mel: A4, dur: 1, chord: CHORDS.Am },
+      { mel: A4, dur: 1, chord: CHORDS.Am },
+      { mel: C5, dur: 1, chord: CHORDS.Am },
+      { mel: C5, dur: 1, chord: CHORDS.Am },
+      // Bar 2: (E2 C2)
+      { mel: E5, dur: 2, chord: CHORDS.Am },
+      { mel: null, dur: 0, chord: CHORDS.Am },
+      { mel: C5, dur: 2, chord: CHORDS.Am },
+      { mel: null, dur: 0, chord: CHORDS.Am },
+      // Bar 3: חֲ-נֻ-כַּת מִקְ-דָּ-שֵׁ-נוּ (A A C C)
+      { mel: A4, dur: 1, chord: CHORDS.Am },
+      { mel: A4, dur: 1, chord: CHORDS.Am },
+      { mel: C5, dur: 1, chord: CHORDS.Am },
+      { mel: C5, dur: 1, chord: CHORDS.Am },
+      // Bar 4: (E4)
+      { mel: E5, dur: 4, chord: CHORDS.Am },
+      { mel: null, dur: 0, chord: CHORDS.Am },
+      { mel: null, dur: 0, chord: CHORDS.Am },
+      { mel: null, dur: 0, chord: CHORDS.Am },
+      // Bar 5: בְּ-גִיל וּ-בְ-שִׂמְ-חָה (E D C B)
+      { mel: E5, dur: 1, chord: CHORDS.Am },
+      { mel: D5, dur: 1, chord: CHORDS.Am },
+      { mel: C5, dur: 1, chord: CHORDS.Am },
+      { mel: B4, dur: 1, chord: CHORDS.Am },
+      // Bar 6: מְ-מַלְ-אִים אֶת (D C B G)
+      { mel: D5, dur: 1, chord: CHORDS.G },
+      { mel: C5, dur: 1, chord: CHORDS.G },
+      { mel: B4, dur: 1, chord: CHORDS.C },
+      { mel: G4, dur: 1, chord: CHORDS.C },
+      // Bar 7: לִ-בֵּ-נוּ (C B A G#)
+      { mel: C5, dur: 1, chord: CHORDS.Am },
+      { mel: B4, dur: 1, chord: CHORDS.Am },
+      { mel: A4, dur: 1, chord: CHORDS.E7 },
+      { mel: Gs4, dur: 1, chord: CHORDS.E7 },
+      // Bar 8: (A3 + pickup)
+      { mel: A4, dur: 3, chord: CHORDS.Am },
+      { mel: null, dur: 0, chord: CHORDS.Am },
+      { mel: null, dur: 0, chord: CHORDS.Am },
+      { mel: endPickup, dur: 1, chord: CHORDS.Am },
+    ];
+
+    const buildPartB = (endPickup: number): Array<{ mel: number | null; dur: number; chord: ChordSpec }> => [
+      // Bar 9: הָ-אִי-רוּ, הַדְ-לִי-קוּ (E A A G)
+      { mel: E5, dur: 1, chord: CHORDS.Am },
+      { mel: A5, dur: 1, chord: CHORDS.Am },
+      { mel: A5, dur: 1, chord: CHORDS.Am },
+      { mel: G5, dur: 1, chord: CHORDS.Am },
+      // Bar 10: (G E E2)
+      { mel: G5, dur: 1, chord: CHORDS.C },
+      { mel: E5, dur: 1, chord: CHORDS.C },
+      { mel: E5, dur: 2, chord: CHORDS.C },
+      { mel: null, dur: 0, chord: CHORDS.C },
+      // Bar 11: נֵ-רוֹת חֲ-נֻ-כָּה רַ-בִּים (D G G F)
+      { mel: D5, dur: 1, chord: CHORDS.G7 },
+      { mel: G5, dur: 1, chord: CHORDS.G7 },
+      { mel: G5, dur: 1, chord: CHORDS.G7 },
+      { mel: F5, dur: 1, chord: CHORDS.G7 },
+      // Bar 12: (F E E2)
+      { mel: F5, dur: 1, chord: CHORDS.C },
+      { mel: E5, dur: 1, chord: CHORDS.C },
+      { mel: E5, dur: 2, chord: CHORDS.C },
+      { mel: null, dur: 0, chord: CHORDS.C },
+      // Bar 13: עַל הַ-נִּ-סִּים (E D C B)
+      { mel: E5, dur: 1, chord: CHORDS.Am },
+      { mel: D5, dur: 1, chord: CHORDS.Am },
+      { mel: C5, dur: 1, chord: CHORDS.Am },
+      { mel: B4, dur: 1, chord: CHORDS.Am },
+      // Bar 14: וְ-עַל הַ-נִּפְ-לָ-אוֹת (D C B A)
+      { mel: D5, dur: 1, chord: CHORDS.Dm },
+      { mel: C5, dur: 1, chord: CHORDS.Dm },
+      { mel: B4, dur: 1, chord: CHORDS.Dm },
+      { mel: A4, dur: 1, chord: CHORDS.Dm },
+      // Bar 15: אֲ-שֶׁר חוֹ-לְ-לוּ (C B A G#)
+      { mel: C5, dur: 1, chord: CHORDS.Am },
+      { mel: B4, dur: 1, chord: CHORDS.Am },
+      { mel: A4, dur: 1, chord: CHORDS.E7 },
+      { mel: Gs4, dur: 1, chord: CHORDS.E7 },
+      // Bar 16: הַ-מַּ-כַּ-בִּים (A3 + pickup)
+      { mel: A4, dur: 3, chord: CHORDS.Am },
+      { mel: null, dur: 0, chord: CHORDS.Am },
+      { mel: null, dur: 0, chord: CHORDS.Am },
+      { mel: endPickup, dur: 1, chord: CHORDS.Am },
+    ];
+
+    const songSteps = [
+      ...buildPartA(E4),
+      ...buildPartA(E5),
+      ...buildPartB(E5),
+      ...buildPartB(E4),
+    ];
+    const stepSeconds = 0.24;
+
+    const playStep = () => {
+      if (this.muted || !this.menuMelodyEnabled) return;
+      const ctx = this.ensureContext();
+      if (!ctx || !this.menuMelodyGain || ctx.state !== 'running') return;
+
+      const out = this.menuMelodyGain;
+      const now = ctx.currentTime;
+      const stepIdx = this.menuMelodyStep;
+
+      if (stepIdx < 0) {
+        // Initial pickup E4 ("יְ-") before Bar 1 downbeat
+        this.menuMelodyStep = 0;
+        this.triggerMelodyVoice(ctx, out, E4, stepSeconds * 0.92, now);
+        return;
+      }
+
+      const item = songSteps[stepIdx % songSteps.length];
+      this.menuMelodyStep = (stepIdx + 1) % songSteps.length;
+
+      // 1. Expressive instrumental melody (warm woodwind + music-box harmonic)
+      if (item.mel !== null && item.dur > 0) {
+        this.triggerMelodyVoice(ctx, out, item.mel, stepSeconds * item.dur * 0.92, now);
+      }
+
+      // 2. Cheerful Klezmer "oom-pah" accompaniment: bass on beats, gentle triad on off-beats
+      if (stepIdx % 2 === 0) {
+        const bassOsc = ctx.createOscillator();
+        const bassGain = ctx.createGain();
+        bassOsc.type = 'triangle';
+        bassOsc.frequency.setValueAtTime(item.chord.bass, now);
+
+        const isDownbeat = stepIdx % 4 === 0;
+        const bVol = isDownbeat ? 0.068 : 0.048;
+        bassGain.gain.setValueAtTime(0.001, now);
+        bassGain.gain.linearRampToValueAtTime(bVol, now + 0.015);
+        bassGain.gain.exponentialRampToValueAtTime(0.001, now + stepSeconds * 0.95);
+
+        bassOsc.connect(bassGain);
+        bassGain.connect(out);
+        bassOsc.start(now);
+        bassOsc.stop(now + stepSeconds);
+      } else {
+        item.chord.notes.forEach((freq) => {
+          const osc = ctx.createOscillator();
+          const lp = ctx.createBiquadFilter();
+          const gain = ctx.createGain();
+
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(freq, now);
+
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(1150, now);
+
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.016, now + 0.012);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + stepSeconds * 0.72);
+
+          osc.connect(lp);
+          lp.connect(gain);
+          gain.connect(out);
+          osc.start(now);
+          osc.stop(now + stepSeconds * 0.78);
+        });
+      }
+    };
+
+    playStep();
+    this.menuMelodyTimer = window.setInterval(playStep, Math.round(stepSeconds * 1000));
+  }
+
+  private triggerMelodyVoice(
+    ctx: AudioContext,
+    out: AudioNode,
+    freq: number,
+    durationSec: number,
+    now: number
+  ): void {
+    const mainOsc = ctx.createOscillator();
+    const overtoneOsc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+
+    mainOsc.type = 'triangle';
+    mainOsc.frequency.setValueAtTime(freq, now);
+
+    overtoneOsc.type = 'sine';
+    overtoneOsc.frequency.setValueAtTime(freq * 2, now);
+
+    const overtoneGain = ctx.createGain();
+    overtoneGain.gain.setValueAtTime(0.18, now);
+
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(2400, now);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.095, now + 0.018);
+    gain.gain.setValueAtTime(0.082, now + Math.max(0.03, durationSec * 0.65));
+    gain.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
+
+    mainOsc.connect(lp);
+    overtoneOsc.connect(overtoneGain);
+    overtoneGain.connect(lp);
+    lp.connect(gain);
+    gain.connect(out);
+
+    mainOsc.start(now);
+    overtoneOsc.start(now);
+    mainOsc.stop(now + durationSec + 0.03);
+    overtoneOsc.stop(now + durationSec + 0.03);
+  }
+
+  public stopMenuMelody(): void {
+    this.menuMelodyEnabled = false;
+    this.clearMenuMelodyTimer();
+    this.resetMenuMelodyGain();
+  }
+
   /**
    * Epic, dramatic Web Audio API intro & briefing music:
    * Deep minor chords + rhythmic timpani/bass drum hits routed through bgMusicGain
    * so narration automatically ducks music to 20% and restores to 100% on completion.
    */
   public startBackgroundMusic(): void {
+    this.stopMenuMelody();
     this.bgMusicEnabled = true;
     if (this.muted || this.bgMusicTimer !== null) return;
     if (typeof window === 'undefined') return;
@@ -974,6 +1292,7 @@ class SoundEngine {
   public stopBackgroundMusic(): void {
     this.bgMusicEnabled = false;
     this.clearBgTimer();
+    this.stopFanfare();
   }
 
   public playCountdownBeep(number: 3 | 2 | 1): void {
@@ -1037,7 +1356,7 @@ class SoundEngine {
 
       osc.connect(gain);
       sub.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.fanfareGain ?? ctx.destination);
 
       osc.start(start);
       sub.start(start);
@@ -1681,7 +2000,7 @@ class SoundEngine {
 
       osc.connect(gain);
       sub.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.fanfareGain ?? ctx.destination);
 
       osc.start(start);
       sub.start(start);
