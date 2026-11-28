@@ -12,6 +12,7 @@ import {
   GameDuration,
   GameMode,
   GameResult,
+  GameSpeed,
   HandTrackerState,
   PlayerScores,
   ScreenState,
@@ -39,6 +40,7 @@ export default function App() {
   const [mode, setMode] = useState<GameMode>('sufganiyot');
   const [duration, setDuration] = useState<GameDuration>(60);
   const [sensitivity, setSensitivity] = useState<SensitivityLevel>('medium');
+  const [gameSpeed, setGameSpeed] = useState<GameSpeed>('medium');
   const [muted, setMuted] = useState<boolean>(false);
   const [isSplashSpeaking, setIsSplashSpeaking] = useState<boolean>(false);
   const [isIntroSpeaking, setIsIntroSpeaking] = useState<boolean>(false);
@@ -73,8 +75,8 @@ export default function App() {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: 'user',
-          width: { ideal: 480 },
-          height: { ideal: 360 },
+          width: { ideal: 640 },
+          height: { ideal: 480 },
           frameRate: { ideal: 60, min: 30 },
         },
         audio: false,
@@ -305,14 +307,14 @@ export default function App() {
         className="fixed inset-0 pointer-events-none bg-[radial-gradient(circle_at_50%_20%,rgba(56,189,248,0.22),transparent_55%),radial-gradient(circle_at_20%_80%,rgba(245,158,11,0.16),transparent_50%),radial-gradient(circle_at_80%_80%,rgba(168,85,247,0.16),transparent_50%)]"
       />
 
-      {/* Mirrored Full-Screen Webcam Video at High Visibility (0.85 opacity + brightness/contrast boost for dark projector rooms) */}
+      {/* Mirrored Full-Screen Webcam Video at High Visibility (0.85 opacity + brightness/contrast boost + GPU layer) */}
       <video
         ref={videoRef}
         autoPlay
         playsInline
         muted
         aria-hidden="true"
-        style={{ filter: 'brightness(1.25) contrast(1.15)' }}
+        style={{ filter: 'brightness(1.25) contrast(1.15)', willChange: 'transform' }}
         className={`fixed inset-0 z-[1] w-full h-full object-cover scale-x-[-1] pointer-events-none transition-opacity duration-500 ${
           cameraState.status === 'active' && (screen !== 'PLAYING' || CAMERA_ACTIVE_MODES.has(mode))
             ? 'opacity-[0.85]'
@@ -344,6 +346,8 @@ export default function App() {
           onSelectDuration={setDuration}
           sensitivity={sensitivity}
           onSelectSensitivity={setSensitivity}
+          gameSpeed={gameSpeed}
+          onSelectSpeed={setGameSpeed}
           onStartGame={handleStartGame}
           cameraState={cameraState}
           handTrackerStatus={handTrackerStatus}
@@ -361,6 +365,7 @@ export default function App() {
           mode={mode}
           duration={duration}
           sensitivity={sensitivity}
+          speed={gameSpeed}
           videoRef={videoRef}
           handTrackerRef={handTrackerRef}
           cameraState={cameraState}

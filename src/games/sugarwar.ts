@@ -301,8 +301,6 @@ export class SugarWarGame {
       ctx.save();
       ctx.globalAlpha = Math.max(0, alpha);
       ctx.fillStyle = '#FFFDF9';
-      ctx.shadowColor = 'rgba(226, 232, 240, 0.85)';
-      ctx.shadowBlur = 18;
 
       ctx.beginPath();
       ctx.arc(cx, cy, r * 0.85, 0, Math.PI * 2);

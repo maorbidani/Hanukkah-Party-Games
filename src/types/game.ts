@@ -15,6 +15,8 @@ export type ScreenState = 'SPLASH' | 'MENU' | 'PLAYING' | 'VICTORY';
 
 export type SensitivityLevel = 'low' | 'medium' | 'high';
 
+export type GameSpeed = 'easy' | 'medium' | 'fast';
+
 export type PlayerSide = 'left' | 'right';
 
 export interface PlayerScores {

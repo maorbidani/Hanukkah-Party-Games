@@ -14,6 +14,7 @@ import {
   CameraState,
   GameDuration,
   GameMode,
+  GameSpeed,
   PlayerScores,
   SensitivityLevel,
 } from '../types/game';
@@ -25,6 +26,7 @@ interface GameArenaProps {
   mode: GameMode;
   duration: GameDuration;
   sensitivity: SensitivityLevel;
+  speed: GameSpeed;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   handTrackerRef: React.RefObject<HandTracker>;
   cameraState: CameraState;
@@ -34,6 +36,12 @@ interface GameArenaProps {
   onExitToMenu: () => void;
   onGameEnd: (finalScores: PlayerScores) => void;
 }
+
+const SPEED_MULTIPLIERS: Record<GameSpeed, number> = {
+  easy: 0.85,
+  medium: 1.3,
+  fast: 1.85,
+};
 
 type ArenaPhase = 'BRIEFING' | 'COUNTDOWN' | 'ACTIVE';
 type CountdownStep = 3 | 2 | 1 | 'GO';
@@ -78,6 +86,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
   mode,
   duration,
   sensitivity,
+  speed,
   videoRef,
   handTrackerRef,
   cameraState,
@@ -265,30 +274,31 @@ export const GameArena: React.FC<GameArenaProps> = ({
         }
 
         let changed = false;
+        const gameDt = Math.min(0.085, dt * SPEED_MULTIPLIERS[speed]);
         ctx.save();
         if (mode === 'sufganiyot') {
-          changed = sufganiyot.update(dt, w, h, motion, scoresRef.current);
+          changed = sufganiyot.update(gameDt, w, h, motion, scoresRef.current);
           sufganiyot.draw(ctx, w, h);
         } else if (mode === 'hanukkiah') {
-          changed = hanukkiah.update(dt, w, h, motion, scoresRef.current);
+          changed = hanukkiah.update(gameDt, w, h, motion, scoresRef.current);
           hanukkiah.draw(ctx, w, h);
         } else if (mode === 'dreidel') {
-          changed = dreidel.update(dt, w, h, motion, scoresRef.current);
+          changed = dreidel.update(gameDt, w, h, motion, scoresRef.current);
           dreidel.draw(ctx, w, h);
         } else if (mode === 'maccabees') {
-          changed = maccabees.update(dt, w, h, motion, scoresRef.current);
+          changed = maccabees.update(gameDt, w, h, motion, scoresRef.current);
           maccabees.draw(ctx, w, h);
         } else if (mode === 'coins') {
-          changed = coins.update(dt, w, h, motion, scoresRef.current);
+          changed = coins.update(gameDt, w, h, motion, scoresRef.current);
           coins.draw(ctx, w, h);
         } else if (mode === 'sugarwar') {
-          changed = sugarwar.update(dt, w, h, motion, scoresRef.current);
+          changed = sugarwar.update(gameDt, w, h, motion, scoresRef.current);
           sugarwar.draw(ctx, w, h);
         } else if (mode === 'sword') {
-          changed = sword.update(dt, w, h, motion, scoresRef.current);
+          changed = sword.update(gameDt, w, h, motion, scoresRef.current);
           sword.draw(ctx, w, h);
         } else if (mode === 'duel') {
-          changed = duel.update(dt, w, h, motion, scoresRef.current);
+          changed = duel.update(gameDt, w, h, motion, scoresRef.current);
           duel.draw(ctx, w, h);
           if (duel.isKnockout()) {
             ctx.restore();
@@ -299,7 +309,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
             return;
           }
         } else {
-          changed = simon.update(dt, w, h, motion, scoresRef.current);
+          changed = simon.update(gameDt, w, h, motion, scoresRef.current);
           simon.draw(ctx, w, h);
         }
         ctx.restore();
@@ -320,7 +330,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
     };
-  }, [mode, duration, sensitivity, videoRef, handTrackerRef, onGameEnd]);
+  }, [mode, duration, sensitivity, speed, videoRef, handTrackerRef, onGameEnd]);
 
   const handlePointerInput = (clientX: number, clientY: number, strength: number) => {
     if (!motionRef.current) return;
@@ -350,7 +360,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
       />
 
       {/* Interactive 2D Game Canvas */}
-      <canvas ref={canvasRef} className="fixed inset-0 w-full h-full z-10" />
+      <canvas ref={canvasRef} style={{ willChange: 'transform' }} className="fixed inset-0 w-full h-full z-10" />
 
       {/* Phase A: Exact 7-Second Animated Tutorial + Authoritative Narration */}
       {phase === 'BRIEFING' && (

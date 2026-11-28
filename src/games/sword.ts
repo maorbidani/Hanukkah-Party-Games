@@ -591,8 +591,17 @@ export class SwordGame {
     ctx.translate(x, y);
     ctx.rotate(angle);
 
-    ctx.shadowColor = flashAlpha > 0.2 ? '#FFFFFF' : glowColor;
-    ctx.shadowBlur = 18 + flashAlpha * 16;
+    // Fast GPU-friendly glow stroke (zero shadowBlur)
+    ctx.strokeStyle = flashAlpha > 0.2 ? 'rgba(255,255,255,0.6)' : isLeft ? 'rgba(56,189,248,0.4)' : 'rgba(250,204,21,0.4)';
+    ctx.lineWidth = 10 + flashAlpha * 6;
+    ctx.beginPath();
+    ctx.moveTo(-10, -8);
+    ctx.lineTo(-9, -bladeLen * 0.78);
+    ctx.lineTo(0, -bladeLen);
+    ctx.lineTo(9, -bladeLen * 0.78);
+    ctx.lineTo(10, -8);
+    ctx.closePath();
+    ctx.stroke();
 
     const bladeGrad = ctx.createLinearGradient(-12, 0, 12, 0);
     bladeGrad.addColorStop(0, isLeft ? '#BAE6FD' : '#FEF08A');
@@ -612,7 +621,6 @@ export class SwordGame {
     ctx.fill();
     ctx.stroke();
 
-    ctx.shadowBlur = 0;
     ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
     ctx.lineWidth = 2;
     ctx.beginPath();

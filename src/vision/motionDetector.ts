@@ -150,16 +150,24 @@ export class MotionDetector {
     return null;
   }
 
+  private lastPixelDiffMs: number = 0;
+  private pixelDiffIntervalMs: number = 90;
+
   /**
    * Processes the current mirrored video frame (cropped to match object-cover viewport)
    * and updates the internal motion grid.
    */
   public update(video: HTMLVideoElement | null, viewW: number = 16, viewH: number = 9): void {
+    const now = performance.now();
     for (let i = 0; i < this.motionGrid.length; i++) {
       this.motionGrid[i] *= 0.42;
     }
 
-    if (video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+    const shouldRunPixelDiff =
+      this.trackedFingers.length === 0 || now - this.lastPixelDiffMs >= this.pixelDiffIntervalMs;
+
+    if (shouldRunPixelDiff && video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+      this.lastPixelDiffMs = now;
       const videoAspect = video.videoWidth / video.videoHeight;
       const viewAspect = viewW / Math.max(1, viewH);
 
@@ -204,8 +212,7 @@ export class MotionDetector {
       this.prevLuma = currentLuma;
     }
 
-    // Rasterize recent pointer segments into grid & clear stale segments (> 90ms)
-    const now = performance.now();
+    // Rasterize recent pointer segments into grid & clear stale segments (> 80ms)
     if (this.pointerSegments.length > 0) {
       const radiusCells = 6;
       for (const seg of this.pointerSegments) {
@@ -318,7 +325,7 @@ export class MotionDetector {
     let fingerBoost = 0;
     for (const finger of this.trackedFingers) {
       if (finger.side === side && finger.speed > 0.08) {
-        fingerBoost = Math.max(fingerBoost, Math.min(0.22, finger.speed * 0.1));
+        fingerBoost = Math.max(fingerBoost, Math.min(0.36, finger.speed * 0.14));
       }
     }
 
@@ -389,9 +396,13 @@ export class MotionDetector {
   }
 
   public drawMotionFeedback(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+    // Only draw fallback pixel-diff circles when MediaPipe isn't actively tracking hands
+    // so only 1 crisp neon cursor ring per player appears on screen.
+    if (this.trackedFingers.length > 0) return;
+
     const cellW = width / GRID_W;
     const cellH = height / GRID_H;
-    const maxAlpha = this.trackedFingers.length > 0 ? 0.14 : 0.36;
+    const maxAlpha = 0.34;
 
     ctx.save();
     for (let gy = 0; gy < GRID_H; gy += 2) {

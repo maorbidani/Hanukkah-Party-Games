@@ -4,6 +4,7 @@ import {
   CameraState,
   GameDuration,
   GameMode,
+  GameSpeed,
   HandTrackerState,
   SensitivityLevel,
 } from '../types/game';
@@ -14,6 +15,8 @@ interface MainMenuProps {
   onSelectDuration: (duration: GameDuration) => void;
   sensitivity: SensitivityLevel;
   onSelectSensitivity: (level: SensitivityLevel) => void;
+  gameSpeed: GameSpeed;
+  onSelectSpeed: (speed: GameSpeed) => void;
   onStartGame: (mode: GameMode) => void;
   cameraState: CameraState;
   handTrackerStatus: HandTrackerState['status'];
@@ -30,6 +33,12 @@ const SENSITIVITIES: Array<{ id: SensitivityLevel; label: string }> = [
   { id: 'low', label: 'נמוכה' },
   { id: 'medium', label: 'רגילה' },
   { id: 'high', label: 'גבוהה' },
+];
+
+const SPEEDS: Array<{ id: GameSpeed; label: string }> = [
+  { id: 'easy', label: 'קל' },
+  { id: 'medium', label: 'בינוני' },
+  { id: 'fast', label: 'מהיר' },
 ];
 
 const GAMES: Array<{
@@ -129,6 +138,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   onSelectDuration,
   sensitivity,
   onSelectSensitivity,
+  gameSpeed,
+  onSelectSpeed,
   onStartGame,
   cameraState,
   handTrackerStatus,
@@ -190,6 +201,26 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <PWAInstallButton />
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs text-slate-200 whitespace-nowrap">מהירות:</span>
+              <div className="flex items-center gap-1 bg-slate-950/75 p-0.5 rounded-xl border border-white/10">
+                {SPEEDS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onSelectSpeed(item.id)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                      gameSpeed === item.id
+                        ? 'bg-sky-400 text-slate-950 shadow-sm'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
             <div className="flex items-center gap-1.5">
               <span className="text-xs text-slate-200 whitespace-nowrap">רגישות:</span>

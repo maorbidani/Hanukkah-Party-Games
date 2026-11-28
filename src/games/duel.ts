@@ -340,12 +340,10 @@ export class DuelGame {
       const px = -uy;
       const py = ux;
 
-      // Crackling jagged lightning tail
+      // Crackling jagged lightning tail (zero shadowBlur for crisp 60fps mobile performance)
       ctx.save();
-      ctx.shadowColor = mainColor;
-      ctx.shadowBlur = 18;
       ctx.strokeStyle = mainColor;
-      ctx.lineWidth = 6;
+      ctx.lineWidth = 7;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
@@ -387,9 +385,7 @@ export class DuelGame {
       ctx.translate(arc.x, arc.y);
       ctx.rotate(arc.angle);
       ctx.strokeStyle = arc.color;
-      ctx.shadowColor = arc.color;
-      ctx.shadowBlur = 12;
-      ctx.lineWidth = 3.5;
+      ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.moveTo(0, 0);
       ctx.lineTo(arc.length * 0.35, -9);

@@ -26,8 +26,11 @@ interface TrailSpark {
 const MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 
-const PROC_W = 480;
-const PROC_H = 360;
+const PROC_W = 320;
+const PROC_H = 240;
+const DETECT_INTERVAL_MS = 33; // max 30 MediaPipe checks/sec
+const PREDICT_SEC = 0.12; // ~120ms forward velocity prediction to match camera shutter/display pipeline
+const MAX_PREDICT_OFFSET = 0.11;
 
 export class HandTracker {
   private landmarker: HandLandmarker | null = null;
@@ -35,11 +38,11 @@ export class HandTracker {
   private status: HandTrackerState['status'] = 'idle';
   private lastVideoTime: number = -1;
   private fingers: TrackedFinger[] = [];
-  private prevFingers: TrackedFinger[] = [];
+  private prevRawPos: Partial<Record<PlayerSide, { x: number; y: number; time: number; vx: number; vy: number }>> = {};
   private trailSparks: TrailSpark[] = [];
   private lastUpdateMs: number = 0;
-  private lastSuccessDetectMs: number = 0;
-  private nextDetectAllowedMs: number = 0;
+  private isDetecting: boolean = false;
+  private lastDetectMs: number = 0;
   private procCanvas: HTMLCanvasElement | null = null;
   private procCtx: CanvasRenderingContext2D | null = null;
 
@@ -67,9 +70,9 @@ export class HandTracker {
             },
             runningMode: 'VIDEO',
             numHands: 4,
-            minHandDetectionConfidence: 0.25,
-            minHandPresenceConfidence: 0.25,
-            minTrackingConfidence: 0.25,
+            minHandDetectionConfidence: 0.5,
+            minHandPresenceConfidence: 0.5,
+            minTrackingConfidence: 0.5,
           });
         } catch {
           this.landmarker = await HandLandmarker.createFromOptions(vision, {
@@ -79,9 +82,9 @@ export class HandTracker {
             },
             runningMode: 'VIDEO',
             numHands: 4,
-            minHandDetectionConfidence: 0.25,
-            minHandPresenceConfidence: 0.25,
-            minTrackingConfidence: 0.25,
+            minHandDetectionConfidence: 0.5,
+            minHandPresenceConfidence: 0.5,
+            minTrackingConfidence: 0.5,
           });
         }
         this.status = 'ready';
@@ -141,7 +144,7 @@ export class HandTracker {
       const sp = this.trailSparks[i];
       sp.x += sp.vx * dt;
       sp.y += sp.vy * dt;
-      sp.alpha -= 2.4 * dt;
+      sp.alpha -= 2.8 * dt;
       if (sp.alpha <= 0.02) {
         this.trailSparks.splice(i, 1);
       }
@@ -159,83 +162,66 @@ export class HandTracker {
       return;
     }
 
-    if (video.currentTime === this.lastVideoTime) {
-      // Gently predict/sync prevNormX while waiting for next camera frame
+    // Frame Skipping Guard: run MediaPipe only when not already detecting, >= 33ms elapsed, and video advanced
+    if (this.isDetecting || now - this.lastDetectMs < DETECT_INTERVAL_MS || video.currentTime === this.lastVideoTime) {
+      // Between 33ms MediaPipe frames, smoothly project cursor along instantaneous velocity for 60fps 0-lag feel
       for (const f of this.fingers) {
         f.prevNormX = f.normX;
         f.prevNormY = f.normY;
+        if (f.speed > 0.05) {
+          f.normX = Math.max(0.02, Math.min(0.98, f.normX + f.vx * dt * 0.5));
+          f.normY = Math.max(0.02, Math.min(0.98, f.normY + f.vy * dt * 0.5));
+        }
       }
       return;
     }
 
-    // Adaptive CPU/GPU pacing: if previous MediaPipe call was heavy (>18ms), skip one frame and coast smoothly
-    if (now < this.nextDetectAllowedMs) {
-      for (const f of this.fingers) {
-        f.prevNormX = f.normX;
-        f.prevNormY = f.normY;
-        f.normX = Math.max(0.02, Math.min(0.98, f.normX + f.vx * dt * 0.45));
-        f.normY = Math.max(0.02, Math.min(0.98, f.normY + f.vy * dt * 0.45));
-      }
-      return;
-    }
-
+    this.isDetecting = true;
+    this.lastDetectMs = now;
     this.lastVideoTime = video.currentTime;
 
-    const t0 = performance.now();
     let result;
     try {
-      // Ensure MediaPipe never processes heavier frames than 480x360 on mobile CPUs
-      let inputSource: HTMLVideoElement | HTMLCanvasElement = video;
-      if (video.videoWidth > PROC_W || video.videoHeight > PROC_H) {
-        if (!this.procCanvas && typeof document !== 'undefined') {
-          this.procCanvas = document.createElement('canvas');
-          this.procCanvas.width = PROC_W;
-          this.procCanvas.height = PROC_H;
-          this.procCtx = this.procCanvas.getContext('2d');
-        }
-        if (this.procCanvas && this.procCtx) {
-          this.procCtx.drawImage(video, 0, 0, PROC_W, PROC_H);
-          inputSource = this.procCanvas;
-        }
+      // Draw webcam onto hidden 320x240 canvas so mobile CPU/GPU never processes full HD frames
+      if (!this.procCanvas && typeof document !== 'undefined') {
+        this.procCanvas = document.createElement('canvas');
+        this.procCanvas.width = PROC_W;
+        this.procCanvas.height = PROC_H;
+        this.procCtx = this.procCanvas.getContext('2d');
       }
+
+      let inputSource: HTMLVideoElement | HTMLCanvasElement = video;
+      if (this.procCanvas && this.procCtx) {
+        this.procCtx.drawImage(video, 0, 0, PROC_W, PROC_H);
+        inputSource = this.procCanvas;
+      }
+
       result = this.landmarker.detectForVideo(inputSource, now);
     } catch {
       return;
+    } finally {
+      this.isDetecting = false;
     }
-    const inferMs = performance.now() - t0;
-    // On fast devices (<18ms), run at full video rate; on slower CPUs, pace gently to protect 60fps rendering
-    this.nextDetectAllowedMs = inferMs > 18 ? now + Math.min(36, inferMs * 1.1) : 0;
 
-    const detected: TrackedFinger[] = [];
-    const hands = result.landmarks ?? [];
-
+    const hands = result?.landmarks ?? [];
     if (hands.length === 0) {
-      // Brief 140ms hold so a single motion-blurred frame doesn't freeze or snap controls
-      if (now - this.lastSuccessDetectMs < 140 && this.fingers.length > 0) {
-        for (const f of this.fingers) {
-          f.prevNormX = f.normX;
-          f.prevNormY = f.normY;
-          f.vx *= 0.7;
-          f.vy *= 0.7;
-          f.speed = Math.hypot(f.vx, f.vy);
-        }
-      } else {
-        this.fingers = [];
-        this.prevFingers = [];
-      }
+      this.fingers = [];
       return;
     }
 
-    this.lastSuccessDetectMs = now;
-    const lerpFactor = Math.min(1, Math.max(0.42, dt * 28));
+    // Collect candidates per side, then enforce STRICTLY 1 cursor per player (max 1 left, max 1 right)
+    const candidatesBySide: Record<PlayerSide, Array<{ rawX: number; rawY: number }>> = {
+      left: [],
+      right: [],
+    };
 
     for (let i = 0; i < hands.length; i++) {
       const landmarks = hands[i];
-      // Landmark 9 = Middle Finger MCP (stable center of palm, stays locked during rapid swings)
+      // Landmark 9 = Middle Finger MCP (center of palm)
       const palmCenter = landmarks[9] || landmarks[0] || landmarks[8];
       if (!palmCenter) continue;
 
-      const { normX: rawNormX, normY: rawNormY } = this.mapToMirroredViewport(
+      const { normX, normY } = this.mapToMirroredViewport(
         palmCenter.x,
         palmCenter.y,
         video.videoWidth,
@@ -243,67 +229,101 @@ export class HandTracker {
         viewW,
         viewH
       );
+      const clampedX = Math.max(0.01, Math.min(0.99, normX));
+      const clampedY = Math.max(0.01, Math.min(0.99, normY));
+      const side: PlayerSide = clampedX < 0.5 ? 'left' : 'right';
+      candidatesBySide[side].push({ rawX: clampedX, rawY: clampedY });
+    }
 
-      // Match nearest previous hand to apply snappy Lerp smoothing & compute continuous velocity
-      let prevMatch: TrackedFinger | null = null;
-      let bestDist = 0.28;
-      for (const prev of this.prevFingers) {
-        const d = Math.hypot(rawNormX - prev.normX, rawNormY - prev.normY);
-        if (d < bestDist) {
-          bestDist = d;
-          prevMatch = prev;
+    const nextFingers: TrackedFinger[] = [];
+    const sides: PlayerSide[] = ['left', 'right'];
+
+    for (let sIdx = 0; sIdx < sides.length; sIdx++) {
+      const side = sides[sIdx];
+      const candidates = candidatesBySide[side];
+      if (candidates.length === 0) {
+        delete this.prevRawPos[side];
+        continue;
+      }
+
+      // Pick ONLY ONE primary hand for this player (closest to previous active hand on that side, or highest raised hand)
+      const prevRaw = this.prevRawPos[side];
+      let chosen = candidates[0];
+      if (candidates.length > 1) {
+        if (prevRaw && now - prevRaw.time < 450) {
+          let bestDist = Infinity;
+          for (const c of candidates) {
+            const d = Math.hypot(c.rawX - prevRaw.x, c.rawY - prevRaw.y);
+            if (d < bestDist) {
+              bestDist = d;
+              chosen = c;
+            }
+          }
+        } else {
+          // Prefer whichever hand is raised higher on screen (smaller Y)
+          for (const c of candidates) {
+            if (c.rawY < chosen.rawY) {
+              chosen = c;
+            }
+          }
         }
       }
 
-      const prevNormX = prevMatch ? prevMatch.normX : rawNormX;
-      const prevNormY = prevMatch ? prevMatch.normY : rawNormY;
-      // Snappy Lerp reduces 2-meter micro-jitter while preserving immediate responsiveness
-      const normX = prevMatch ? prevNormX + (rawNormX - prevNormX) * lerpFactor : rawNormX;
-      const normY = prevMatch ? prevNormY + (rawNormY - prevNormY) * lerpFactor : rawNormY;
-      const vx = prevMatch ? (normX - prevNormX) / Math.max(0.016, dt) : 0;
-      const vy = prevMatch ? (normY - prevNormY) / Math.max(0.016, dt) : 0;
+      const prevTracked = this.fingers.find((f) => f.side === side);
+      const elapsedSec = prevRaw ? Math.max(0.016, (now - prevRaw.time) / 1000) : Math.max(0.016, dt);
+      const instVx = prevRaw ? (chosen.rawX - prevRaw.x) / elapsedSec : 0;
+      const instVy = prevRaw ? (chosen.rawY - prevRaw.y) / elapsedSec : 0;
 
-      const speed = Math.hypot(vx, vy);
-      const side: PlayerSide = normX < 0.5 ? 'left' : 'right';
+      // Blend only velocity (never position!) so prediction is crisp and never jitters
+      const rawVx = prevRaw ? prevRaw.vx * 0.3 + instVx * 0.7 : 0;
+      const rawVy = prevRaw ? prevRaw.vy * 0.3 + instVy * 0.7 : 0;
 
-      detected.push({
-        id: i,
-        normX,
-        normY,
+      // Velocity prediction compensates for camera hardware/shutter delay so cursor moves in sync with hand
+      const predDx = Math.max(-MAX_PREDICT_OFFSET, Math.min(MAX_PREDICT_OFFSET, rawVx * PREDICT_SEC));
+      const predDy = Math.max(-MAX_PREDICT_OFFSET, Math.min(MAX_PREDICT_OFFSET, rawVy * PREDICT_SEC));
+
+      const targetX = Math.max(0.01, Math.min(0.99, chosen.rawX + predDx));
+      const targetY = Math.max(0.01, Math.min(0.99, chosen.rawY + predDy));
+
+      const prevNormX = prevTracked ? prevTracked.normX : targetX;
+      const prevNormY = prevTracked ? prevTracked.normY : targetY;
+      const speed = Math.hypot(rawVx, rawVy);
+
+      this.prevRawPos[side] = { x: chosen.rawX, y: chosen.rawY, time: now, vx: rawVx, vy: rawVy };
+
+      nextFingers.push({
+        id: sIdx,
+        normX: targetX,
+        normY: targetY,
         prevNormX,
         prevNormY,
-        vx,
-        vy,
+        vx: rawVx,
+        vy: rawVy,
         speed,
         side,
       });
 
-      // Emit magic fireball/spark trail particles from palm center (capped for 60fps)
-      if (this.trailSparks.length < 45) {
-        const px = normX * viewW;
-        const py = normY * viewH;
-        const sparkCount = speed > 0.25 ? 2 : 1;
-        for (let s = 0; s < sparkCount; s++) {
-          this.trailSparks.push({
-            x: px + (Math.random() - 0.5) * 12,
-            y: py + (Math.random() - 0.5) * 12,
-            vx: (Math.random() - 0.5) * 50,
-            vy: -25 - Math.random() * 50,
-            alpha: 0.9,
-            size: 3 + Math.random() * 4,
-            color: side === 'left' ? (s % 2 === 0 ? '#38BDF8' : '#FEF08A') : s % 2 === 0 ? '#FB923C' : '#FEF08A',
-          });
-        }
+      if (this.trailSparks.length < 30) {
+        const px = targetX * viewW;
+        const py = targetY * viewH;
+        this.trailSparks.push({
+          x: px + (Math.random() - 0.5) * 10,
+          y: py + (Math.random() - 0.5) * 10,
+          vx: (Math.random() - 0.5) * 45,
+          vy: -20 - Math.random() * 40,
+          alpha: 0.85,
+          size: 3 + Math.random() * 3.5,
+          color: side === 'left' ? '#00F0FF' : '#FFD700',
+        });
       }
     }
 
-    this.prevFingers = detected;
-    this.fingers = detected;
+    this.fingers = nextFingers;
   }
 
   /**
-   * Draws a luminous 50px+ neon ring & fireball core at each detected palm center (Landmark 9)
-   * so players standing 2 meters away can spot their exact hand cursor in ALL games.
+   * Hardware-accelerated 50px+ neon ring marker (zero shadowBlur) around each player's palm center (Landmark 9)
+   * so each player sees one clear, bright cursor from 2 meters away in ALL 9 games.
    */
   public drawFingerOrbs(ctx: CanvasRenderingContext2D, viewW: number, viewH: number): void {
     for (const sp of this.trailSparks) {
@@ -316,7 +336,7 @@ export class HandTracker {
       ctx.restore();
     }
 
-    const pulse = 1 + Math.sin(this.lastUpdateMs * 0.012) * 0.1;
+    const pulse = 1 + Math.sin(this.lastUpdateMs * 0.012) * 0.08;
     // Guaranteed minimum 50px diameter neon ring (25px radius) visible from 2 meters away
     const ringRadius = Math.max(25, Math.min(34, viewW * 0.025));
 
@@ -326,57 +346,32 @@ export class HandTracker {
       const isLeft = finger.side === 'left';
 
       const neonStroke = isLeft ? '#00F0FF' : '#FFD700';
-      const outerColor = isLeft ? 'rgba(0, 240, 255, 0.72)' : 'rgba(255, 215, 0, 0.75)';
-      const midColor = isLeft ? 'rgba(125, 211, 252, 0.95)' : 'rgba(253, 224, 71, 0.95)';
+      const softHalo = isLeft ? 'rgba(0, 240, 255, 0.28)' : 'rgba(255, 215, 0, 0.28)';
 
       ctx.save();
 
-      // Big luminous outer aura
-      const aura = ctx.createRadialGradient(x, y, 4, x, y, ringRadius * 2.1 * pulse);
-      aura.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
-      aura.addColorStop(0.32, midColor);
-      aura.addColorStop(0.65, outerColor);
-      aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = aura;
+      // Fast translucent neon outer ring halo (no slow shadowBlur)
+      ctx.strokeStyle = softHalo;
+      ctx.lineWidth = 12;
       ctx.beginPath();
-      ctx.arc(x, y, ringRadius * 2.1 * pulse, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.arc(x, y, ringRadius * 1.15 * pulse, 0, Math.PI * 2);
+      ctx.stroke();
 
-      // Bright 50px+ Neon Ring
-      ctx.shadowColor = neonStroke;
-      ctx.shadowBlur = 18;
+      // Crisp 50px+ bright Neon Ring
       ctx.strokeStyle = neonStroke;
-      ctx.lineWidth = 4.5;
+      ctx.lineWidth = 5;
       ctx.beginPath();
       ctx.arc(x, y, ringRadius * pulse, 0, Math.PI * 2);
       ctx.stroke();
 
       // Crisp inner white highlight ring
-      ctx.shadowBlur = 0;
       ctx.strokeStyle = '#FFFFFF';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(x, y, ringRadius * 0.76 * pulse, 0, Math.PI * 2);
+      ctx.arc(x, y, ringRadius * 0.72 * pulse, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Rotating star crosshairs
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(this.lastUpdateMs * 0.004);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
-      ctx.lineWidth = 2.5;
-      ctx.lineCap = 'round';
-      const rayLen = ringRadius * 1.18 * pulse;
-      for (let r = 0; r < 4; r++) {
-        ctx.rotate(Math.PI / 2);
-        ctx.beginPath();
-        ctx.moveTo(0, -rayLen * 0.45);
-        ctx.lineTo(0, -rayLen);
-        ctx.stroke();
-      }
-      ctx.restore();
-
-      // Solid bright palm center dot
+      // Solid bright center dot
       ctx.fillStyle = '#FFFFFF';
       ctx.beginPath();
       ctx.arc(x, y, 7, 0, Math.PI * 2);

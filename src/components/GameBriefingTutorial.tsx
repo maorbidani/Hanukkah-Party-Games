@@ -668,9 +668,9 @@ export const GameBriefingTutorial: React.FC<GameBriefingTutorialProps> = ({
         ctx.save();
         ctx.translate(hx, hy);
         ctx.rotate(swordAngle);
-        ctx.shadowColor = '#38BDF8';
-        ctx.shadowBlur = 14;
         ctx.fillStyle = '#E0F2FE';
+        ctx.strokeStyle = '#38BDF8';
+        ctx.lineWidth = 2.5;
         ctx.beginPath();
         ctx.moveTo(-4, -8);
         ctx.lineTo(-3, -64);
@@ -679,7 +679,7 @@ export const GameBriefingTutorial: React.FC<GameBriefingTutorialProps> = ({
         ctx.lineTo(4, -8);
         ctx.closePath();
         ctx.fill();
-        ctx.shadowBlur = 0;
+        ctx.stroke();
         ctx.fillStyle = '#FACC15';
         ctx.fillRect(-13, -10, 26, 5);
         ctx.restore();
