@@ -179,8 +179,8 @@ export class MaccabeesGame {
     }
 
     const shieldBaseR = 0.045;
-    const hitRadiusX = shieldBaseR * 3.0; // 3x wide hitbox!
-    const hitRadiusY = shieldBaseR * aspect * 3.0;
+    const hitRadiusX = shieldBaseR * 1.55;
+    const hitRadiusY = shieldBaseR * aspect * 1.55;
 
     const remaining: FallingProjectile[] = [];
 
@@ -207,33 +207,29 @@ export class MaccabeesGame {
       const sh = this.shields[proj.side];
       let blocked = false;
 
-      if (proj.y > 0.1) {
-        // Check continuous shield sweep + projectile fall (only when hand/pointer is active) + general hand sweep motion
-        const shieldSweepHit =
-          sh.active &&
-          this.segmentIntersectsEllipse(
-            sh.prevNx,
-            sh.prevNy,
-            sh.nx,
-            sh.ny,
-            proj.x,
-            proj.y,
-            hitRadiusX,
-            hitRadiusY
-          );
-        const projSweepHit =
-          sh.active &&
-          this.segmentIntersectsEllipse(
-            proj.x,
-            prevY,
-            proj.x,
-            proj.y,
-            sh.nx,
-            sh.ny,
-            hitRadiusX,
-            hitRadiusY
-          );
-        const regionHit = motion.getRegionMotion(proj.x, proj.y, hitRadiusX, hitRadiusY) > 0.12;
+      if (sh.active && proj.y > 0.1) {
+        // Block ONLY when active shield actually intercepts projectile
+        const shieldSweepHit = this.segmentIntersectsEllipse(
+          sh.prevNx,
+          sh.prevNy,
+          sh.nx,
+          sh.ny,
+          proj.x,
+          proj.y,
+          hitRadiusX,
+          hitRadiusY
+        );
+        const projSweepHit = this.segmentIntersectsEllipse(
+          proj.x,
+          prevY,
+          proj.x,
+          proj.y,
+          sh.nx,
+          sh.ny,
+          hitRadiusX,
+          hitRadiusY
+        );
+        const regionHit = motion.getRegionMotion(proj.x, proj.y, hitRadiusX, hitRadiusY) > 0.25;
 
         if (shieldSweepHit || projSweepHit || regionHit) {
           blocked = true;

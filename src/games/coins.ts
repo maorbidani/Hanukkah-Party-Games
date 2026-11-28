@@ -151,13 +151,12 @@ export class CoinsGame {
 
       let collected = false;
       if (item.y > 0.12 && item.y < 0.96) {
-        // 3x wide hitbox for coins & gold bags, fair 1.35x for black coals
-        const hitboxScale = item.kind === 'coal' ? 1.35 : 3.0;
+        const hitboxScale = item.kind === 'coal' ? 1.1 : 1.5;
         const rx = item.radius * hitboxScale;
         const ry = item.radius * aspect * hitboxScale;
         const energy = motion.getRegionMotion(item.x, item.y, rx, ry);
 
-        if (energy > 0.08) {
+        if (energy > 0.25) {
           collected = true;
           scoreChanged = true;
           if (item.kind === 'coin') {

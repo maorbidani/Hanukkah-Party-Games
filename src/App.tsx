@@ -30,6 +30,7 @@ const CAMERA_ACTIVE_MODES: ReadonlySet<GameMode> = new Set<GameMode>([
   'simon',
   'sword',
   'duel',
+  'hanukkahhunt',
 ]);
 
 const INTRO_MC_SPEECH =

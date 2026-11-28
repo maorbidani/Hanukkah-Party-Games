@@ -163,25 +163,25 @@ export class DuelGame {
       this.fireCooldown[side] = Math.max(0, this.fireCooldown[side] - dt);
     });
 
-    // 2. Measure hand waving speed on each half -> charge and fire lightning bolts
+    // 2. Measure active hand waving speed on each half -> charge and fire ONLY when player actively moves hand
     (['left', 'right'] as PlayerSide[]).forEach((side) => {
       if (this.koTriggered) return;
 
-      const rawSpeed = motion.getHalfSpeedScore(side);
-      // Smooth power indicator for clean visual energy aura
+      const hasHand = motion.getPrimaryHandPos(side) !== null;
+      const rawSpeed = hasHand ? motion.getHalfSpeedScore(side) : 0;
       this.powerSmoothed[side] += (rawSpeed - this.powerSmoothed[side]) * Math.min(1, dt * 14);
 
-      if (rawSpeed > 0.08) {
+      if (hasHand && rawSpeed > 0.25) {
         // Faster waving charges lightning bolts proportionally faster
-        const chargeRate = 1.45 + rawSpeed * 4.5;
+        const chargeRate = 1.2 + rawSpeed * 3.8;
         this.charge[side] += chargeRate * dt;
       } else {
-        this.charge[side] = Math.max(0, this.charge[side] - dt * 1.0);
+        this.charge[side] = Math.max(0, this.charge[side] - dt * 1.6);
       }
 
-      if (this.charge[side] >= 1.0 && this.fireCooldown[side] <= 0) {
+      if (hasHand && this.charge[side] >= 1.0 && this.fireCooldown[side] <= 0) {
         this.charge[side] -= 1.0;
-        this.fireCooldown[side] = 0.13;
+        this.fireCooldown[side] = 0.18;
         this.launchLightningBolt(side, motion);
       }
     });
@@ -249,58 +249,34 @@ export class DuelGame {
     const now = performance.now();
     const halfW = width / 2;
 
-    // 1. Per-side Hit Shake overlay, Energy Charge Aura & Hit Flash
+    // 1. Clean per-side hit flash & bottom charge bar (keeps webcam players 100% clear without clutter)
     (['left', 'right'] as PlayerSide[]).forEach((side) => {
       const isLeft = side === 'left';
       const xStart = isLeft ? 0 : halfW;
-      const shakeAmt = this.shakeTimer[side] > 0 ? Math.sin(now * 0.09) * 11 * (this.shakeTimer[side] / 0.28) : 0;
-      const shakeY = this.shakeTimer[side] > 0 ? Math.cos(now * 0.11) * 7 * (this.shakeTimer[side] / 0.28) : 0;
+      const shakeAmt = this.shakeTimer[side] > 0 ? Math.sin(now * 0.09) * 6 * (this.shakeTimer[side] / 0.28) : 0;
+      const shakeY = this.shakeTimer[side] > 0 ? Math.cos(now * 0.11) * 4 * (this.shakeTimer[side] / 0.28) : 0;
 
       ctx.save();
       ctx.beginPath();
       ctx.rect(xStart, 0, halfW, height);
       ctx.clip();
 
-      // Red impact flash border when struck
+      // Subtle red edge flash only when struck by opponent's bolt
       if (this.hitFlash[side] > 0.02) {
-        const flashGrad = ctx.createRadialGradient(
-          xStart + halfW / 2 + shakeAmt,
-          height * 0.5 + shakeY,
-          halfW * 0.15,
-          xStart + halfW / 2,
-          height * 0.5,
-          halfW * 0.85
-        );
-        flashGrad.addColorStop(0, 'rgba(244, 63, 94, 0)');
-        flashGrad.addColorStop(1, `rgba(225, 29, 72, ${this.hitFlash[side] * 0.45})`);
-        ctx.fillStyle = flashGrad;
-        ctx.fillRect(xStart, 0, halfW, height);
+        ctx.strokeStyle = `rgba(244, 63, 94, ${this.hitFlash[side] * 0.85})`;
+        ctx.lineWidth = 10;
+        ctx.strokeRect(xStart + 5, 5, halfW - 10, height - 10);
       }
 
-      // Bottom translucent electric power aura (keeps webcam <video> behind canvas clear)
-      const power = Math.min(1, this.powerSmoothed[side]);
+      // Clean Visual Charge Bar near bottom center of each half
       const auraColor = isLeft ? '56, 189, 248' : '251, 146, 60';
       const centerX = xStart + halfW / 2 + shakeAmt;
-      const baseGlow = ctx.createRadialGradient(
-        centerX,
-        height * 0.9,
-        10,
-        centerX,
-        height * 0.9,
-        halfW * (0.35 + power * 0.4)
-      );
-      baseGlow.addColorStop(0, `rgba(${auraColor}, ${0.08 + power * 0.3})`);
-      baseGlow.addColorStop(1, `rgba(${auraColor}, 0)`);
-      ctx.fillStyle = baseGlow;
-      ctx.fillRect(xStart, height * 0.45, halfW, height * 0.55);
-
-      // Visual Charge Bar right near bottom center of each half
       const barW = Math.min(200, halfW * 0.55);
       const barH = 12;
       const bx = centerX - barW / 2;
       const by = height - 42 + shakeY;
 
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.65)';
       ctx.strokeStyle = `rgba(${auraColor}, 0.7)`;
       ctx.lineWidth = 2;
       ctx.beginPath();
@@ -308,17 +284,19 @@ export class DuelGame {
       ctx.fill();
       ctx.stroke();
 
-      const fillRatio = Math.max(0.04, Math.min(1, this.charge[side]));
-      ctx.fillStyle = isLeft ? '#38BDF8' : '#FACC15';
-      ctx.beginPath();
-      ctx.roundRect(bx + 2, by + 2, (barW - 4) * fillRatio, barH - 4, 4);
-      ctx.fill();
+      const fillRatio = Math.max(0.0, Math.min(1, this.charge[side]));
+      if (fillRatio > 0.01) {
+        ctx.fillStyle = isLeft ? '#38BDF8' : '#FACC15';
+        ctx.beginPath();
+        ctx.roundRect(bx + 2, by + 2, (barW - 4) * fillRatio, barH - 4, 4);
+        ctx.fill();
+      }
 
       const labelFontSize = Math.max(11, Math.min(14, Math.round(halfW * 0.075)));
       ctx.font = `700 ${labelFontSize}px Rubik, sans-serif`;
       ctx.textAlign = 'center';
       ctx.fillStyle = '#F8FAFC';
-      ctx.fillText('נופפו ידיים מהר לטעינת ברק! ⚡', centerX, by - 10, halfW * 0.9);
+      ctx.fillText('נופפו יד מהר לשליחת מכת ברק! ⚡', centerX, by - 10, halfW * 0.9);
 
       ctx.restore();
     });

@@ -61,10 +61,10 @@ export class SufganiyotGame {
     const jellyColor = JELLY_COLORS[Math.floor(Math.random() * JELLY_COLORS.length)];
     const frostingStyle = FROSTING_STYLES[Math.floor(Math.random() * FROSTING_STYLES.length)];
 
-    // Balanced symmetric offset so both players get equally fair spawns
-    const localOffset = 0.08 + Math.random() * 0.34; // 0.08..0.42 inside half
-    const upwardSpeed = -(0.72 + Math.random() * 0.24);
-    const horizontalDrift = (localOffset < 0.25 ? 1 : -1) * (0.04 + Math.random() * 0.08);
+    // Straight-line upward flight across player's half (never stalls or falls back down)
+    const localOffset = 0.1 + Math.random() * 0.3; // 0.10..0.40 inside half
+    const upwardSpeed = -(0.34 + Math.random() * 0.14);
+    const horizontalDrift = (localOffset < 0.25 ? 1 : -1) * (0.015 + Math.random() * 0.03);
 
     const sides: PlayerSide[] = ['left', 'right'];
     for (const side of sides) {
@@ -76,15 +76,15 @@ export class SufganiyotGame {
         side,
         kind: isBomb ? 'bomb' : 'donut',
         x: startX,
-        y: 1.06,
+        y: 1.07,
         vx,
         vy: upwardSpeed,
         radius: isBomb ? 0.037 : 0.043,
         rotation: Math.random() * Math.PI * 2,
-        rotSpeed: (Math.random() - 0.5) * 3.2,
+        rotSpeed: (Math.random() - 0.5) * 2.4,
         jellyColor,
         frostingStyle,
-        graceFrames: 12,
+        graceFrames: 8,
       });
     }
   }
@@ -150,49 +150,39 @@ export class SufganiyotGame {
     scores: PlayerScores
   ): boolean {
     let scoreChanged = false;
-    const gravity = 0.82;
 
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0) {
       this.spawnPair();
-      this.spawnTimer = 1.05 + Math.random() * 0.55;
+      this.spawnTimer = 1.0 + Math.random() * 0.5;
     }
 
     const aspect = width / Math.max(1, height);
     const remainingItems: FlyingItem[] = [];
 
     for (const item of this.items) {
+      // Straight line travel at constant velocity (zero gravity: never drops back down)
       item.x += item.vx * dt;
       item.y += item.vy * dt;
-      item.vy += gravity * dt;
       item.rotation += item.rotSpeed * dt;
       if (item.graceFrames > 0) item.graceFrames--;
 
-      // Keep inside player's half horizontally
-      const minX = item.side === 'left' ? 0.05 : 0.55;
-      const maxX = item.side === 'left' ? 0.45 : 0.95;
-      if (item.x < minX) {
-        item.x = minX;
-        item.vx = Math.abs(item.vx);
-      } else if (item.x > maxX) {
-        item.x = maxX;
-        item.vx = -Math.abs(item.vx);
-      }
-
-      // Remove if fallen off bottom after rising
-      if (item.y > 1.15 && item.vy > 0) {
+      // Remove cleanly once item travels past the top or out of the player's half
+      const minX = item.side === 'left' ? 0.03 : 0.53;
+      const maxX = item.side === 'left' ? 0.47 : 0.97;
+      if (item.y < -0.14 || item.x < minX || item.x > maxX) {
         continue;
       }
 
-      // Check hand motion collision once inside visible play zone (3x wide hitbox for donuts!)
+      // Trigger ONLY when player's hand/pointer actually reaches the donut or bomb
       let hit = false;
-      if (item.graceFrames <= 0 && item.y > 0.14 && item.y < 0.96) {
-        const hitboxScale = item.kind === 'donut' ? 3.0 : 1.35;
+      if (item.graceFrames <= 0 && item.y > 0.12 && item.y < 0.96) {
+        const hitboxScale = item.kind === 'donut' ? 1.45 : 1.1;
         const radiusX = item.radius * hitboxScale;
         const radiusY = item.radius * aspect * hitboxScale;
         const motionEnergy = motion.getRegionMotion(item.x, item.y, radiusX, radiusY);
 
-        if (motionEnergy > 0.08) {
+        if (motionEnergy > 0.25) {
           hit = true;
           const xPx = item.x * width;
           const yPx = item.y * height;

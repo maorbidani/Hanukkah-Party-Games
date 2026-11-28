@@ -128,10 +128,9 @@ export class SugarWarGame {
         ball.bobPhase += dt * 3.2;
         const drawY = ball.y + Math.sin(ball.bobPhase) * 0.012;
 
-        // 3x wide hitbox around each glowing sugar ball
-        const rx = ball.radius * 3.0;
-        const ry = ball.radius * aspect * 3.0;
-        const hit = motion.getRegionMotion(ball.x, drawY, rx, ry) > 0.08;
+        const rx = ball.radius * 1.55;
+        const ry = ball.radius * aspect * 1.55;
+        const hit = motion.getRegionMotion(ball.x, drawY, rx, ry) > 0.25;
 
         if (hit) {
           ball.state = 'flying';

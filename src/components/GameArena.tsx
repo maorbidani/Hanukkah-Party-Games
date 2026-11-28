@@ -4,6 +4,7 @@ import { soundEngine } from '../audio/soundEngine';
 import { CoinsGame } from '../games/coins';
 import { DreidelGame } from '../games/dreidel';
 import { HanukkiahGame } from '../games/hanukkiah';
+import { HanukkahHuntGame } from '../games/hanukkahhunt';
 import { MaccabeesGame } from '../games/maccabees';
 import { DuelGame } from '../games/duel';
 import { SimonGame } from '../games/simon';
@@ -56,6 +57,7 @@ const GAME_TITLES: Record<GameMode, string> = {
   simon: '💡 זיכרון אורות',
   sword: '⚔️ חרב המכבים',
   duel: '🥊 דו-קרב האלופים',
+  hanukkahhunt: '🔍 ציד חפצי החנוכה',
 };
 
 const MEDIAPIPE_CAMERA_MODES: ReadonlySet<GameMode> = new Set<GameMode>([
@@ -68,6 +70,7 @@ const MEDIAPIPE_CAMERA_MODES: ReadonlySet<GameMode> = new Set<GameMode>([
   'simon',
   'sword',
   'duel',
+  'hanukkahhunt',
 ]);
 
 const SCORE_UNITS: Record<GameMode, string> = {
@@ -80,6 +83,7 @@ const SCORE_UNITS: Record<GameMode, string> = {
   simon: 'נקודות',
   sword: 'נקודות',
   duel: '%',
+  hanukkahhunt: 'חפצי חנוכה',
 };
 
 export const GameArena: React.FC<GameArenaProps> = ({
@@ -206,6 +210,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
     const simon = new SimonGame();
     const sword = new SwordGame();
     const duel = new DuelGame();
+    const hanukkahhunt = new HanukkahHuntGame();
 
     sufganiyot.reset();
     hanukkiah.reset();
@@ -216,6 +221,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
     simon.reset();
     sword.reset();
     duel.reset();
+    hanukkahhunt.reset();
 
     const resize = () => {
       canvas.width = window.innerWidth;
@@ -243,8 +249,10 @@ export const GameArena: React.FC<GameArenaProps> = ({
 
       if (MEDIAPIPE_CAMERA_MODES.has(mode)) {
         handTracker.update(video, w, h, dt);
+        motion.setHandTrackingActive(handTracker.getStatus() === 'ready');
         motion.setTrackedFingers(handTracker.getFingers());
       } else {
+        motion.setHandTrackingActive(false);
         motion.setTrackedFingers([]);
       }
       motion.update(video, w, h);
@@ -308,6 +316,9 @@ export const GameArena: React.FC<GameArenaProps> = ({
             onGameEnd({ ...scoresRef.current });
             return;
           }
+        } else if (mode === 'hanukkahhunt') {
+          changed = hanukkahhunt.update(dt, w, h, motion, scoresRef.current);
+          hanukkahhunt.draw(ctx, w, h);
         } else {
           changed = simon.update(gameDt, w, h, motion, scoresRef.current);
           simon.draw(ctx, w, h);
@@ -332,11 +343,11 @@ export const GameArena: React.FC<GameArenaProps> = ({
     };
   }, [mode, duration, sensitivity, speed, videoRef, handTrackerRef, onGameEnd]);
 
-  const handlePointerInput = (clientX: number, clientY: number, strength: number) => {
+  const handlePointerInput = (clientX: number, clientY: number, strength: number, isTap: boolean) => {
     if (!motionRef.current) return;
     const normX = clientX / Math.max(1, window.innerWidth);
     const normY = clientY / Math.max(1, window.innerHeight);
-    motionRef.current.addPointerImpulse(normX, normY, strength);
+    motionRef.current.addPointerImpulse(normX, normY, strength, isTap);
   };
 
   const formatTime = (sec: number) => {
@@ -349,8 +360,8 @@ export const GameArena: React.FC<GameArenaProps> = ({
     <div
       dir="ltr"
       className="fixed inset-0 z-20 h-[100dvh] max-h-[100dvh] overflow-hidden select-none touch-none"
-      onPointerMove={(e) => handlePointerInput(e.clientX, e.clientY, 0.9)}
-      onPointerDown={(e) => handlePointerInput(e.clientX, e.clientY, 1.0)}
+      onPointerMove={(e) => handlePointerInput(e.clientX, e.clientY, 0.9, false)}
+      onPointerDown={(e) => handlePointerInput(e.clientX, e.clientY, 1.0, true)}
     >
       {/* Thick, bright glowing gold vertical center divider separating Left and Right players */}
       <div

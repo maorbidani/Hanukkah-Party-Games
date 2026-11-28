@@ -115,11 +115,10 @@ export class HanukkiahGame {
         const handPos = motion.getPrimaryHandPos(side);
         const directTouch =
           handPos !== null &&
-          Math.abs(handPos.normX - shamashPos.nx) < 0.095 &&
-          Math.abs(handPos.normY - shamashPos.ny) < 0.155;
-        // 3x wide hitbox around the corner Shamash
-        const hitShamash = motion.getRegionMotion(shamashPos.nx, shamashPos.ny, 0.092, 0.15);
-        if (directTouch || hitShamash > 0.07) {
+          Math.abs(handPos.normX - shamashPos.nx) < 0.065 &&
+          Math.abs(handPos.normY - shamashPos.ny) < 0.095;
+        const hitShamash = motion.getRegionMotion(shamashPos.nx, shamashPos.ny, 0.065, 0.095);
+        if (directTouch || hitShamash > 0.25) {
           board.shamashGrabbed = true;
           board.heldPos = handPos ? { nx: handPos.normX, ny: handPos.normY } : { ...shamashPos };
           soundEngine.playShamashGrab();
@@ -134,7 +133,7 @@ export class HanukkiahGame {
         board.heldPos = { nx: liveHand.normX, ny: liveHand.normY };
       }
 
-      // Check all 8 candles with 3x wide hitbox + direct held-Shamash contact
+      // Check all 8 candles when held Shamash actually touches candle area
       let litCount = 0;
       board.candles.forEach((candle, idx) => {
         if (candle.lit) {
@@ -145,12 +144,11 @@ export class HanukkiahGame {
         const { nx, targetY } = this.getCandleNormPos(side, idx);
         const directShamash =
           board.heldPos !== null &&
-          Math.abs(board.heldPos.nx - nx) < 0.068 &&
-          Math.abs(board.heldPos.ny - targetY) < 0.155;
-        // 3x wider hitbox around the general candle area
-        const motionEnergy = motion.getRegionMotion(nx, targetY, 0.07, 0.175);
+          Math.abs(board.heldPos.nx - nx) < 0.042 &&
+          Math.abs(board.heldPos.ny - targetY) < 0.1;
+        const motionEnergy = liveHand ? motion.getRegionMotion(nx, targetY, 0.045, 0.1) : 0;
 
-        if (directShamash || motionEnergy > 0.07) {
+        if (directShamash || motionEnergy > 0.25) {
           candle.lit = true;
           candle.litTime = now;
           litCount++;

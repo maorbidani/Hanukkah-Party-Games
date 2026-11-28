@@ -166,22 +166,21 @@ export class SimonGame {
         if (st.lastTouchedTorch !== null) {
           const prevTorch = TORCHES[st.lastTouchedTorch];
           const pos = this.getTorchScreenNorm(side, prevTorch);
-          const stillInside = motion.getRegionMotion(pos.nx, pos.ny, 0.08, 0.08 * aspect) > 0.1;
+          const stillInside = motion.getRegionMotion(pos.nx, pos.ny, 0.068, 0.068 * aspect) > 0.2;
           if (!stillInside) {
             st.lastTouchedTorch = null;
           }
         }
 
         if (st.touchCooldown <= 0) {
-          // Check all 4 torches with generous 3x wide hitbox
-          const rx = 0.085;
-          const ry = 0.085 * aspect;
+          const rx = 0.065;
+          const ry = 0.065 * aspect;
 
           for (const torch of TORCHES) {
             if (st.lastTouchedTorch === torch.id) continue;
 
             const pos = this.getTorchScreenNorm(side, torch);
-            const hit = motion.getRegionMotion(pos.nx, pos.ny, rx, ry) > 0.08;
+            const hit = motion.getRegionMotion(pos.nx, pos.ny, rx, ry) > 0.25;
 
             if (hit) {
               const expectedId = st.sequence[st.inputIndex];

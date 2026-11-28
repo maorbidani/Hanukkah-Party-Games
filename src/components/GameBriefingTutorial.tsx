@@ -80,6 +80,13 @@ export const BRIEFING_SCRIPTS: Record<
     display: 'נופפו בידיים מהר ושגרו מכות ברק אל היריב! הראשון שמוריד ליריב את מד החיים ל-0% — מנצח!',
     gradient: 'from-rose-600/95 via-red-700/95 to-amber-600/95',
   },
+  hanukkahhunt: {
+    title: 'ציד חפצי החנוכה! 🔍',
+    speech:
+      'בכל סיבוב מופיעים שבעה חפצים לחמש שניות — ורק אחד מהם שייך לחג החנוכה! לחצו או געו מהר בחפץ של חנוכה כדי לצבור נקודות ולהתקדם ללוח הבא! מוכנים?',
+    display: 'כל 5 שניות מוצגים 7 חפצים — געו או לחצו מהר על החפץ היחיד ששייך לחנוכה!',
+    gradient: 'from-teal-600/95 via-emerald-700/95 to-amber-600/95',
+  },
 };
 
 const BRIEFING_DURATION_MS = 10000;
@@ -749,6 +756,45 @@ export const GameBriefingTutorial: React.FC<GameBriefingTutorialProps> = ({
           ctx.fillStyle = '#FB7185';
           ctx.textAlign = 'center';
           ctx.fillText('-4%', 370, 86);
+        }
+      } else if (mode === 'hanukkahhunt') {
+        const items = [
+          { emoji: '🍎', x: 110, y: 58, isH: false },
+          { emoji: '⚽', x: 230, y: 58, isH: false },
+          { emoji: '🚗', x: 350, y: 58, isH: false },
+          { emoji: '☀️', x: 100, y: 128, isH: false },
+          { emoji: '🕎', x: 205, y: 128, isH: true },
+          { emoji: '📖', x: 300, y: 128, isH: false },
+          { emoji: '🌳', x: 385, y: 128, isH: false },
+        ];
+        const cycle = t % 3.2;
+        const selected = cycle > 1.75;
+
+        for (const it of items) {
+          ctx.fillStyle = selected && it.isH ? 'rgba(34, 197, 94, 0.35)' : 'rgba(15, 23, 42, 0.85)';
+          ctx.strokeStyle = selected && it.isH ? '#4ADE80' : 'rgba(226, 232, 240, 0.75)';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(it.x, it.y, 24, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.font = '24px "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(it.emoji, it.x, it.y + 1);
+        }
+
+        const p = Math.min(1, cycle / 1.75);
+        const hx = 340 + (205 - 340) * p;
+        const hy = 160 + (128 - 160) * p;
+        drawVirtualHand(ctx, hx, hy);
+
+        if (selected) {
+          ctx.font = '800 22px Fredoka, sans-serif';
+          ctx.fillStyle = '#4ADE80';
+          ctx.textAlign = 'center';
+          ctx.fillText('+1 חנוכה!', 205, 92);
         }
       } else {
         // Simon Says: 4 colored torches lighting in sequence, then hand touches them

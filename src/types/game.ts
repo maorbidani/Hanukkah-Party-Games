@@ -7,7 +7,8 @@ export type GameMode =
   | 'sugarwar'
   | 'simon'
   | 'sword'
-  | 'duel';
+  | 'duel'
+  | 'hanukkahhunt';
 
 export type GameDuration = 30 | 60 | 90;
 

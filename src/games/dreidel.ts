@@ -66,8 +66,8 @@ export class DreidelGame {
       const halfEnergy = motion.getHalfMotion(side);
 
       // Motion accelerates the dreidel; lack of motion lets friction slow it down smoothly
-      if (halfEnergy > 0.008) {
-        const boost = Math.min(54, halfEnergy * 500);
+      if (halfEnergy > 0.045) {
+        const boost = Math.min(54, halfEnergy * 460);
         d.angularVelocity = Math.min(48, d.angularVelocity + boost * dt * 3.1);
       }
 

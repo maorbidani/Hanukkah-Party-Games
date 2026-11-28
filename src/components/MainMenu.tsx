@@ -131,6 +131,15 @@ const GAMES: Array<{
     border: 'border-rose-300/85',
     shadow: 'shadow-[0_10px_24px_rgba(244,63,94,0.36)]',
   },
+  {
+    mode: 'hanukkahhunt',
+    emoji: '🔍',
+    title: 'ציד חפצי החנוכה',
+    description: '7 חפצים ל-5 שניות — לחצו על החפץ היחיד ששייך לחנוכה!',
+    gradient: 'from-teal-500/95 via-emerald-600/95 to-amber-500/95',
+    border: 'border-emerald-200/85',
+    shadow: 'shadow-[0_10px_24px_rgba(20,184,166,0.36)]',
+  },
 ];
 
 export const MainMenu: React.FC<MainMenuProps> = ({
@@ -152,7 +161,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   const cameraNeedsActivation = cameraState.status !== 'active';
 
   return (
-    <div className="relative z-10 h-[100dvh] max-h-[100dvh] w-full flex flex-col justify-between px-3 pt-2 pb-12 md:px-8 md:pt-3 lg:pb-3 max-w-7xl mx-auto overflow-y-auto lg:overflow-hidden">
+    <div className="relative z-10 h-[100dvh] max-h-[100dvh] w-full flex flex-col justify-between px-3 pt-2 pb-12 md:px-8 md:pt-3 lg:pb-3 max-w-7xl mx-auto overflow-y-auto">
       {/* Top Camera Bar & Controls */}
       <div className="space-y-1.5 shrink-0">
         <header className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/80 backdrop-blur-md border border-white/15 rounded-2xl px-4 py-2 shadow-lg">
@@ -278,12 +287,12 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         )}
       </div>
 
-      {/* Main Content: Header + 9-Game Grid (3x3) */}
+      {/* Main Content: Header + 10-Game Grid (5x2 on desktop, 2x5 on mobile) */}
       <main className="my-auto py-1 flex flex-col items-center gap-2 md:gap-2.5 w-full">
         <div className="flex flex-col sm:flex-row items-center justify-between gap-2 w-full bg-slate-950/55 backdrop-blur-sm rounded-2xl px-4 py-2 border border-white/10">
           <div className="text-center sm:text-right">
             <h1 className="font-display text-xl sm:text-3xl md:text-4xl font-bold tracking-tight text-transparent bg-clip-text bg-gradient-to-b from-amber-200 via-amber-400 to-orange-400">
-              אליפות החנוכה — 9 משחקים!
+              אליפות החנוכה — 10 משחקים!
             </h1>
             <p className="text-xs sm:text-sm text-sky-100 font-medium">
               שחקן בימין ושחקן בשמאל מול המצלמה — בחרו משחק ומשך סיבוב!
@@ -316,28 +325,28 @@ export const MainMenu: React.FC<MainMenuProps> = ({
           </section>
         </div>
 
-        {/* 9 Game Cards: 3x3 symmetric grid on desktop, 2 columns on mobile */}
+        {/* 10 Game Cards: symmetric 5x2 grid on desktop, 2 columns on mobile */}
         <section
           aria-label="בחירת משחק"
-          className="w-full grid grid-cols-2 lg:grid-cols-3 gap-2 md:gap-2.5"
+          className="w-full grid grid-cols-2 lg:grid-cols-5 gap-2 md:gap-2.5"
         >
           {GAMES.map((game) => (
             <button
               key={game.mode}
               type="button"
               onClick={() => onStartGame(game.mode)}
-              className={`group relative flex flex-col justify-between text-right p-3 md:p-3.5 rounded-2xl bg-gradient-to-br ${game.gradient} border-2 ${game.border} ${game.shadow} hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 cursor-pointer min-h-[100px] lg:min-h-[108px] backdrop-blur-xs`}
+              className={`group relative flex flex-col justify-between text-right p-3 lg:p-3 rounded-2xl bg-gradient-to-br ${game.gradient} border-2 ${game.border} ${game.shadow} hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 cursor-pointer min-h-[104px] lg:min-h-[120px] backdrop-blur-xs`}
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="space-y-0.5 flex-1">
-                  <h2 className="font-display text-base sm:text-xl md:text-2xl font-bold text-white drop-shadow-sm leading-tight">
+                  <h2 className="font-display text-sm sm:text-base lg:text-lg font-bold text-white drop-shadow-sm leading-tight">
                     {game.title}
                   </h2>
-                  <p className="text-[11px] sm:text-xs md:text-sm text-white/95 font-medium leading-snug line-clamp-2">
+                  <p className="text-[11px] sm:text-xs text-white/95 font-medium leading-snug line-clamp-2">
                     {game.description}
                   </p>
                 </div>
-                <span className="text-3xl sm:text-4xl md:text-5xl drop-shadow-md animate-float-slow select-none shrink-0">
+                <span className="text-2xl sm:text-3xl lg:text-4xl drop-shadow-md animate-float-slow select-none shrink-0">
                   {game.emoji}
                 </span>
               </div>

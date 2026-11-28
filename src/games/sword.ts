@@ -373,28 +373,27 @@ export class SwordGame {
       }
 
       let hit = false;
-      if (soldier.graceFrames <= 0 && soldier.y > 0.03 && soldier.y < 0.98) {
-        const hitboxScale = 2.7;
+      const sw = this.swords[soldier.side];
+      if (sw.active && soldier.graceFrames <= 0 && soldier.y > 0.05 && soldier.y < 0.98) {
+        const hitboxScale = 1.45;
         const rx = soldier.radius * hitboxScale;
         const ry = soldier.radius * aspect * hitboxScale;
-        const sw = this.swords[soldier.side];
 
         const bladeHit =
-          sw.active &&
-          (this.segmentIntersectsEllipse(sw.nx, sw.ny, sw.tipNx, sw.tipNy, soldier.x, soldier.y, rx, ry) ||
-            this.segmentIntersectsEllipse(sw.prevNx, sw.prevNy, sw.nx, sw.ny, soldier.x, soldier.y, rx, ry) ||
-            this.segmentIntersectsEllipse(
-              sw.prevTipNx,
-              sw.prevTipNy,
-              sw.tipNx,
-              sw.tipNy,
-              soldier.x,
-              soldier.y,
-              rx,
-              ry
-            ));
+          this.segmentIntersectsEllipse(sw.nx, sw.ny, sw.tipNx, sw.tipNy, soldier.x, soldier.y, rx, ry) ||
+          this.segmentIntersectsEllipse(sw.prevNx, sw.prevNy, sw.nx, sw.ny, soldier.x, soldier.y, rx, ry) ||
+          this.segmentIntersectsEllipse(
+            sw.prevTipNx,
+            sw.prevTipNy,
+            sw.tipNx,
+            sw.tipNy,
+            soldier.x,
+            soldier.y,
+            rx,
+            ry
+          );
 
-        const regionHit = motion.getRegionMotion(soldier.x, soldier.y, rx, ry) > 0.1;
+        const regionHit = motion.getRegionMotion(soldier.x, soldier.y, rx, ry) > 0.25;
 
         if (bladeHit || regionHit) {
           hit = true;

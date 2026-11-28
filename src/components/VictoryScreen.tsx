@@ -39,6 +39,7 @@ const SCORE_UNITS: Record<GameMode, string> = {
   simon: 'נקודות',
   sword: 'נקודות',
   duel: '% חיים',
+  hanukkahhunt: 'חפצי חנוכה',
 };
 
 const TrophySvg: React.FC = () => (

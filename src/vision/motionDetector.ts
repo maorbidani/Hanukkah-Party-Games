@@ -10,7 +10,15 @@ interface PointerSegment {
   currX: number;
   currY: number;
   strength: number;
+  isTap: boolean;
   timestamp: number;
+}
+
+interface PendingTap {
+  x: number;
+  y: number;
+  timestamp: number;
+  consumed: boolean;
 }
 
 export class MotionDetector {
@@ -22,9 +30,13 @@ export class MotionDetector {
   private useBufferA = true;
   private motionGrid: Float32Array;
   private pointerSegments: PointerSegment[] = [];
-  private lastPointerPos: { x: number; y: number; time: number } | null = null;
+  private lastPointerPos: { x: number; y: number; time: number; isDown: boolean } | null = null;
+  private pendingTaps: PendingTap[] = [];
   private trackedFingers: TrackedFinger[] = [];
+  private handTrackingActive: boolean = false;
   private sensitivity: SensitivityLevel = 'medium';
+  private lastPixelDiffMs: number = 0;
+  private pixelDiffIntervalMs: number = 90;
 
   constructor() {
     this.offscreenCanvas = document.createElement('canvas');
@@ -44,6 +56,14 @@ export class MotionDetector {
     this.sensitivity = level;
   }
 
+  public setHandTrackingActive(active: boolean): void {
+    this.handTrackingActive = active;
+  }
+
+  public isHandTrackingActive(): boolean {
+    return this.handTrackingActive;
+  }
+
   public setTrackedFingers(fingers: TrackedFinger[]): void {
     this.trackedFingers = fingers;
   }
@@ -52,15 +72,21 @@ export class MotionDetector {
     this.prevLuma = null;
     this.motionGrid.fill(0);
     this.pointerSegments = [];
+    this.pendingTaps = [];
     this.lastPointerPos = null;
     this.trackedFingers = [];
   }
 
   /**
    * Injects manual pointer/touch motion with previous-to-current path segment
-   * so mouse/touch fallback also supports continuous sweep collision and holding the Shamash.
+   * and records explicit taps (onPointerDown) separately from passive hover moves.
    */
-  public addPointerImpulse(normX: number, normY: number, strength: number = 1.0): void {
+  public addPointerImpulse(
+    normX: number,
+    normY: number,
+    strength: number = 1.0,
+    isTap: boolean = false
+  ): void {
     const x = Math.max(0, Math.min(1, normX));
     const y = Math.max(0, Math.min(1, normY));
     const now = performance.now();
@@ -80,27 +106,28 @@ export class MotionDetector {
       currX: x,
       currY: y,
       strength,
+      isTap,
       timestamp: now,
     });
-    this.lastPointerPos = { x, y, time: now };
+    this.lastPointerPos = { x, y, time: now, isDown: isTap };
+
+    if (isTap) {
+      this.pendingTaps.push({ x, y, timestamp: now, consumed: false });
+    }
   }
 
   private getThreshold(): number {
     switch (this.sensitivity) {
       case 'high':
-        return 12;
+        return 14;
       case 'low':
-        return 28;
+        return 30;
       case 'medium':
       default:
-        return 18;
+        return 20;
     }
   }
 
-  /**
-   * Checks whether a line segment (ax, ay) -> (bx, by) intersects an ellipse
-   * centered at (cx, cy) with radii (rx, ry).
-   */
   private segmentIntersectsEllipse(
     ax: number,
     ay: number,
@@ -132,7 +159,7 @@ export class MotionDetector {
   }
 
   /**
-   * Returns the primary hand position (MediaPipe palm center or recent pointer) on a player's half.
+   * Returns the primary hand position (MediaPipe palm center or active pointer) on a player's half.
    */
   public getPrimaryHandPos(side: PlayerSide): { normX: number; normY: number } | null {
     const hand = this.trackedFingers.find((f) => f.side === side);
@@ -150,23 +177,88 @@ export class MotionDetector {
     return null;
   }
 
-  private lastPixelDiffMs: number = 0;
-  private pixelDiffIntervalMs: number = 90;
+  /**
+   * Returns true if the player intentionally clicked/tapped inside the ellipse (mouse/touch)
+   * OR moved their tracked MediaPipe hand into the ellipse. Ignores passive mouse hover!
+   */
+  public checkIntentionalSelect(
+    side: PlayerSide,
+    normX: number,
+    normY: number,
+    normRadiusX: number,
+    normRadiusY: number
+  ): { hit: boolean; viaHand: boolean } {
+    const now = performance.now();
+
+    // 1. Explicit pointer click / touch tap (consumes tap so one click hits at most one item)
+    for (const tap of this.pendingTaps) {
+      if (tap.consumed || now - tap.timestamp > 220) continue;
+      const tapSide: PlayerSide = tap.x < 0.5 ? 'left' : 'right';
+      if (tapSide !== side) continue;
+      const dx = (tap.x - normX) / Math.max(0.001, normRadiusX);
+      const dy = (tap.y - normY) / Math.max(0.001, normRadiusY);
+      if (dx * dx + dy * dy <= 1) {
+        tap.consumed = true;
+        return { hit: true, viaHand: false };
+      }
+    }
+
+    // 2. Tracked MediaPipe hand (palm center touching/sweeping the item)
+    for (const finger of this.trackedFingers) {
+      if (finger.side !== side) continue;
+      if (
+        this.segmentIntersectsEllipse(
+          finger.prevNormX,
+          finger.prevNormY,
+          finger.normX,
+          finger.normY,
+          normX,
+          normY,
+          normRadiusX,
+          normRadiusY
+        )
+      ) {
+        return { hit: true, viaHand: true };
+      }
+    }
+
+    return { hit: false, viaHand: false };
+  }
 
   /**
-   * Processes the current mirrored video frame (cropped to match object-cover viewport)
-   * and updates the internal motion grid.
+   * Updates pointer buffers and (ONLY when MediaPipe hand tracking is NOT active)
+   * updates the pixel-diff fallback motion grid.
    */
   public update(video: HTMLVideoElement | null, viewW: number = 16, viewH: number = 9): void {
     const now = performance.now();
+
+    // Clear stale pointer segments & pending taps
+    if (this.pointerSegments.length > 0) {
+      this.pointerSegments = this.pointerSegments.filter((s) => now - s.timestamp < 85);
+    }
+    if (this.pendingTaps.length > 0) {
+      this.pendingTaps = this.pendingTaps.filter((t) => !t.consumed && now - t.timestamp < 220);
+    }
+
+    // CRITICAL: When MediaPipe Hand Tracking is active, NEVER run pixel-diff fallback!
+    // Otherwise background light flicker / camera noise causes objects to trigger by themselves.
+    if (this.handTrackingActive) {
+      this.motionGrid.fill(0);
+      this.prevLuma = null;
+      return;
+    }
+
     for (let i = 0; i < this.motionGrid.length; i++) {
       this.motionGrid[i] *= 0.42;
     }
 
-    const shouldRunPixelDiff =
-      this.trackedFingers.length === 0 || now - this.lastPixelDiffMs >= this.pixelDiffIntervalMs;
-
-    if (shouldRunPixelDiff && video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+    if (
+      now - this.lastPixelDiffMs >= this.pixelDiffIntervalMs &&
+      video &&
+      video.readyState >= 2 &&
+      video.videoWidth > 0 &&
+      video.videoHeight > 0
+    ) {
       this.lastPixelDiffMs = now;
       const videoAspect = video.videoWidth / video.videoHeight;
       const viewAspect = viewW / Math.max(1, viewH);
@@ -211,38 +303,14 @@ export class MotionDetector {
 
       this.prevLuma = currentLuma;
     }
-
-    // Rasterize recent pointer segments into grid & clear stale segments (> 80ms)
-    if (this.pointerSegments.length > 0) {
-      const radiusCells = 6;
-      for (const seg of this.pointerSegments) {
-        const cx = Math.floor(seg.currX * GRID_W);
-        const cy = Math.floor(seg.currY * GRID_H);
-        for (let dy = -radiusCells; dy <= radiusCells; dy++) {
-          const gy = cy + dy;
-          if (gy < 0 || gy >= GRID_H) continue;
-          for (let dx = -radiusCells; dx <= radiusCells; dx++) {
-            const gx = cx + dx;
-            if (gx < 0 || gx >= GRID_W) continue;
-            const dist = Math.hypot(dx, dy);
-            if (dist <= radiusCells) {
-              const idx = gy * GRID_W + gx;
-              const falloff = 1 - dist / radiusCells;
-              this.motionGrid[idx] = Math.max(this.motionGrid[idx], seg.strength * falloff);
-            }
-          }
-        }
-      }
-      this.pointerSegments = this.pointerSegments.filter((s) => now - s.timestamp < 80);
-    }
   }
 
   /**
    * Continuous frame-to-frame sweep collision against an elliptical target region.
-   * Checks MediaPipe palm paths, pointer paths, and falls back to pixel-diff grid.
+   * When MediaPipe is active, STRICTLY checks tracked player palms + pointer (NEVER camera flicker!).
    */
   public getRegionMotion(normX: number, normY: number, normRadiusX: number, normRadiusY: number): number {
-    // 1. Continuous path sweep for all MediaPipe tracked palms (Landmark 9)
+    // 1. Continuous path sweep for MediaPipe tracked palms (Landmark 9)
     for (const finger of this.trackedFingers) {
       if (
         this.segmentIntersectsEllipse(
@@ -260,8 +328,8 @@ export class MotionDetector {
       }
     }
 
-    // 2. Continuous path sweep + recent direct pointer contact for pointer/mouse fallback
-    if (this.lastPointerPos && performance.now() - this.lastPointerPos.time < 140) {
+    // 2. Continuous path sweep + active pointer contact for pointer/mouse/touch input
+    if (this.lastPointerPos && performance.now() - this.lastPointerPos.time < 120) {
       const dx = (this.lastPointerPos.x - normX) / Math.max(0.001, normRadiusX);
       const dy = (this.lastPointerPos.y - normY) / Math.max(0.001, normRadiusY);
       if (dx * dx + dy * dy <= 1) {
@@ -286,7 +354,11 @@ export class MotionDetector {
       }
     }
 
-    // 3. Pixel-diff grid fallback
+    // 3. Pixel-diff grid fallback ONLY when MediaPipe is unavailable/errored
+    if (this.handTrackingActive) {
+      return 0;
+    }
+
     const minX = Math.max(0, Math.floor((normX - normRadiusX) * GRID_W));
     const maxX = Math.min(GRID_W - 1, Math.ceil((normX + normRadiusX) * GRID_W));
     const minY = Math.max(0, Math.floor((normY - normRadiusY) * GRID_H));
@@ -305,7 +377,7 @@ export class MotionDetector {
         if (dx * dx + dy * dy <= 1) {
           totalCount++;
           const val = this.motionGrid[gy * GRID_W + gx];
-          if (val > 0.12) {
+          if (val > 0.25) {
             activeSum += val;
             if (val > peakVal) peakVal = val;
           }
@@ -318,15 +390,30 @@ export class MotionDetector {
   }
 
   /**
-   * Returns overall motion energy (0..1+) in the left or right half of the screen,
-   * combining MediaPipe palm velocity with pixel-diff motion.
+   * Returns overall hand motion energy (0..1+) in the left or right half of the screen.
+   * When MediaPipe is active, strictly reflects actual player hand velocity + pointer motion.
    */
   public getHalfMotion(side: 'left' | 'right'): number {
     let fingerBoost = 0;
     for (const finger of this.trackedFingers) {
-      if (finger.side === side && finger.speed > 0.08) {
-        fingerBoost = Math.max(fingerBoost, Math.min(0.36, finger.speed * 0.14));
+      if (finger.side === side && finger.speed > 0.12) {
+        fingerBoost = Math.max(fingerBoost, Math.min(0.45, (finger.speed - 0.12) * 0.18));
       }
+    }
+
+    let pointerBoost = 0;
+    for (const seg of this.pointerSegments) {
+      const segSide: PlayerSide = seg.currX < 0.5 ? 'left' : 'right';
+      if (segSide === side) {
+        const dist = Math.hypot(seg.currX - seg.prevX, seg.currY - seg.prevY);
+        if (dist > 0.004) {
+          pointerBoost = Math.max(pointerBoost, Math.min(0.45, dist * 8));
+        }
+      }
+    }
+
+    if (this.handTrackingActive) {
+      return Math.max(fingerBoost, pointerBoost);
     }
 
     const startX = side === 'left' ? 0 : Math.floor(GRID_W / 2);
@@ -339,7 +426,7 @@ export class MotionDetector {
     for (let gy = startY; gy < GRID_H; gy++) {
       for (let gx = startX; gx < endX; gx++) {
         const val = this.motionGrid[gy * GRID_W + gx];
-        if (val > 0.18) {
+        if (val > 0.28) {
           sum += val;
         }
         count++;
@@ -347,18 +434,18 @@ export class MotionDetector {
     }
 
     const gridEnergy = count > 0 ? sum / count : 0;
-    return Math.max(gridEnergy, fingerBoost);
+    return Math.max(gridEnergy, fingerBoost, pointerBoost);
   }
 
   /**
-   * Measures vigorous hand-waving velocity & energy (0..1.5+) for rapid-fire Duel attacks,
-   * combining MediaPipe palm speeds across hands on that half with pixel-diff & pointer energy.
+   * Measures vigorous hand-waving velocity & energy (0..1.6) for rapid-fire Duel attacks.
+   * When MediaPipe is active, strictly uses tracked palm velocity + pointer velocity (zero camera noise).
    */
   public getHalfSpeedScore(side: 'left' | 'right'): number {
     let handScore = 0;
     for (const finger of this.trackedFingers) {
-      if (finger.side === side && finger.speed > 0.14) {
-        handScore += Math.min(1.15, (finger.speed - 0.14) * 0.55);
+      if (finger.side === side && finger.speed > 0.25) {
+        handScore += Math.min(1.3, (finger.speed - 0.25) * 0.65);
       }
     }
 
@@ -367,10 +454,14 @@ export class MotionDetector {
       const segSide: PlayerSide = seg.currX < 0.5 ? 'left' : 'right';
       if (segSide === side) {
         const dist = Math.hypot(seg.currX - seg.prevX, seg.currY - seg.prevY);
-        if (dist > 0.004) {
-          pointerScore = Math.max(pointerScore, Math.min(1.25, dist * 16));
+        if (dist > 0.005) {
+          pointerScore = Math.max(pointerScore, Math.min(1.3, dist * 16));
         }
       }
+    }
+
+    if (this.handTrackingActive) {
+      return Math.min(1.6, Math.max(handScore, pointerScore));
     }
 
     const startX = side === 'left' ? 0 : Math.floor(GRID_W / 2);
@@ -383,7 +474,7 @@ export class MotionDetector {
     for (let gy = startY; gy < GRID_H; gy++) {
       for (let gx = startX; gx < endX; gx++) {
         const val = this.motionGrid[gy * GRID_W + gx];
-        if (val > 0.18) {
+        if (val > 0.28) {
           sum += val;
           activeCells++;
         }
@@ -391,14 +482,13 @@ export class MotionDetector {
       }
     }
 
-    const gridRatio = count > 0 ? (sum / count) * 4.2 + (activeCells / count) * 1.4 : 0;
+    const gridRatio = count > 0 ? (sum / count) * 3.8 + (activeCells / count) * 1.1 : 0;
     return Math.min(1.6, Math.max(handScore, pointerScore, gridRatio));
   }
 
   public drawMotionFeedback(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-    // Only draw fallback pixel-diff circles when MediaPipe isn't actively tracking hands
-    // so only 1 crisp neon cursor ring per player appears on screen.
-    if (this.trackedFingers.length > 0) return;
+    // Only draw fallback pixel-diff dots when MediaPipe isn't active at all
+    if (this.handTrackingActive || this.trackedFingers.length > 0) return;
 
     const cellW = width / GRID_W;
     const cellH = height / GRID_H;
@@ -408,7 +498,7 @@ export class MotionDetector {
     for (let gy = 0; gy < GRID_H; gy += 2) {
       for (let gx = 0; gx < GRID_W; gx += 2) {
         const val = this.motionGrid[gy * GRID_W + gx];
-        if (val > 0.25) {
+        if (val > 0.3) {
           const isLeft = gx < GRID_W / 2;
           const alpha = Math.min(maxAlpha, val * maxAlpha);
           ctx.fillStyle = isLeft
