@@ -28,9 +28,9 @@ const MODEL_URL =
 
 const PROC_W = 320;
 const PROC_H = 240;
-const DETECT_INTERVAL_MS = 33; // max 30 MediaPipe checks/sec
-const PREDICT_SEC = 0.12; // ~120ms forward velocity prediction to match camera shutter/display pipeline
-const MAX_PREDICT_OFFSET = 0.11;
+const DETECT_INTERVAL_MS = 16; // process every fresh camera frame immediately (~30-60Hz, guarded by isDetecting + lastVideoTime)
+const PREDICT_SEC = 0.14; // compensates for webcam shutter/display pipeline latency
+const MAX_PREDICT_OFFSET = 0.13;
 
 export class HandTracker {
   private landmarker: HandLandmarker | null = null;
@@ -162,15 +162,17 @@ export class HandTracker {
       return;
     }
 
-    // Frame Skipping Guard: run MediaPipe only when not already detecting, >= 33ms elapsed, and video advanced
+    // Frame Skipping Guard: run MediaPipe only when not already detecting, interval elapsed, and video advanced
     if (this.isDetecting || now - this.lastDetectMs < DETECT_INTERVAL_MS || video.currentTime === this.lastVideoTime) {
-      // Between 33ms MediaPipe frames, smoothly project cursor along instantaneous velocity for 60fps 0-lag feel
+      // Between MediaPipe frames, smoothly project cursor along current velocity for zero-lag feel
       for (const f of this.fingers) {
         f.prevNormX = f.normX;
         f.prevNormY = f.normY;
-        if (f.speed > 0.05) {
-          f.normX = Math.max(0.02, Math.min(0.98, f.normX + f.vx * dt * 0.5));
-          f.normY = Math.max(0.02, Math.min(0.98, f.normY + f.vy * dt * 0.5));
+        if (f.speed > 0.08) {
+          f.normX = Math.max(0.02, Math.min(0.98, f.normX + f.vx * dt * 0.85));
+          f.normY = Math.max(0.02, Math.min(0.98, f.normY + f.vy * dt * 0.85));
+          f.vx *= 0.92;
+          f.vy *= 0.92;
         }
       }
       return;
@@ -182,12 +184,12 @@ export class HandTracker {
 
     let result;
     try {
-      // Draw webcam onto hidden 320x240 canvas so mobile CPU/GPU never processes full HD frames
+      // Draw webcam onto opaque hidden 320x240 canvas so mobile CPU/GPU never processes full HD frames
       if (!this.procCanvas && typeof document !== 'undefined') {
         this.procCanvas = document.createElement('canvas');
         this.procCanvas.width = PROC_W;
         this.procCanvas.height = PROC_H;
-        this.procCtx = this.procCanvas.getContext('2d');
+        this.procCtx = this.procCanvas.getContext('2d', { alpha: false });
       }
 
       let inputSource: HTMLVideoElement | HTMLCanvasElement = video;
@@ -274,9 +276,9 @@ export class HandTracker {
       const instVx = prevRaw ? (chosen.rawX - prevRaw.x) / elapsedSec : 0;
       const instVy = prevRaw ? (chosen.rawY - prevRaw.y) / elapsedSec : 0;
 
-      // Blend only velocity (never position!) so prediction is crisp and never jitters
-      const rawVx = prevRaw ? prevRaw.vx * 0.3 + instVx * 0.7 : 0;
-      const rawVy = prevRaw ? prevRaw.vy * 0.3 + instVy * 0.7 : 0;
+      // Use instantaneous velocity immediately (no past inertia lag on direction reversal!)
+      const rawVx = instVx;
+      const rawVy = instVy;
 
       // Velocity prediction compensates for camera hardware/shutter delay so cursor moves in sync with hand
       const predDx = Math.max(-MAX_PREDICT_OFFSET, Math.min(MAX_PREDICT_OFFSET, rawVx * PREDICT_SEC));

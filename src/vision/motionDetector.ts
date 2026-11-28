@@ -444,8 +444,8 @@ export class MotionDetector {
   public getHalfSpeedScore(side: 'left' | 'right'): number {
     let handScore = 0;
     for (const finger of this.trackedFingers) {
-      if (finger.side === side && finger.speed > 0.25) {
-        handScore += Math.min(1.3, (finger.speed - 0.25) * 0.65);
+      if (finger.side === side && finger.speed > 0.15) {
+        handScore += Math.min(1.4, (finger.speed - 0.15) * 1.15);
       }
     }
 
@@ -454,8 +454,8 @@ export class MotionDetector {
       const segSide: PlayerSide = seg.currX < 0.5 ? 'left' : 'right';
       if (segSide === side) {
         const dist = Math.hypot(seg.currX - seg.prevX, seg.currY - seg.prevY);
-        if (dist > 0.005) {
-          pointerScore = Math.max(pointerScore, Math.min(1.3, dist * 16));
+        if (dist > 0.004) {
+          pointerScore = Math.max(pointerScore, Math.min(1.4, dist * 18));
         }
       }
     }

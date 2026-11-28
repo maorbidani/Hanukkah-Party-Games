@@ -57,6 +57,8 @@ export class DuelGame {
   private shakeTimer: Record<PlayerSide, number> = { left: 0, right: 0 };
   private hitFlash: Record<PlayerSide, number> = { left: 0, right: 0 };
   private lastShootSfxMs: Record<PlayerSide, number> = { left: 0, right: 0 };
+  private handGrace: Record<PlayerSide, number> = { left: 0, right: 0 };
+  private lastHandPos: Record<PlayerSide, { normX: number; normY: number } | null> = { left: null, right: null };
   private koTriggered = false;
 
   public reset(): void {
@@ -70,6 +72,8 @@ export class DuelGame {
     this.shakeTimer = { left: 0, right: 0 };
     this.hitFlash = { left: 0, right: 0 };
     this.lastShootSfxMs = { left: 0, right: 0 };
+    this.handGrace = { left: 0, right: 0 };
+    this.lastHandPos = { left: null, right: null };
     this.koTriggered = false;
   }
 
@@ -79,7 +83,7 @@ export class DuelGame {
 
   private launchLightningBolt(attacker: PlayerSide, motion: MotionDetector): void {
     const target: PlayerSide = attacker === 'left' ? 'right' : 'left';
-    const handPos = motion.getPrimaryHandPos(attacker);
+    const handPos = motion.getPrimaryHandPos(attacker) || this.lastHandPos[attacker];
 
     const startX = handPos ? handPos.normX : attacker === 'left' ? 0.25 : 0.75;
     const startY = handPos ? Math.max(0.24, Math.min(0.84, handPos.normY)) : 0.42 + Math.random() * 0.3;
@@ -167,21 +171,28 @@ export class DuelGame {
     (['left', 'right'] as PlayerSide[]).forEach((side) => {
       if (this.koTriggered) return;
 
-      const hasHand = motion.getPrimaryHandPos(side) !== null;
+      const liveHand = motion.getPrimaryHandPos(side);
+      if (liveHand) {
+        this.lastHandPos[side] = liveHand;
+        this.handGrace[side] = 0.35; // brief blur grace so rapid hand motion never drops mid-swing
+      } else {
+        this.handGrace[side] = Math.max(0, this.handGrace[side] - dt);
+      }
+
+      const hasHand = liveHand !== null || this.handGrace[side] > 0;
       const rawSpeed = hasHand ? motion.getHalfSpeedScore(side) : 0;
       this.powerSmoothed[side] += (rawSpeed - this.powerSmoothed[side]) * Math.min(1, dt * 14);
 
-      if (hasHand && rawSpeed > 0.25) {
-        // Faster waving charges lightning bolts proportionally faster
-        const chargeRate = 1.2 + rawSpeed * 3.8;
+      if (hasHand && rawSpeed > 0.12) {
+        const chargeRate = 1.6 + rawSpeed * 3.8;
         this.charge[side] += chargeRate * dt;
       } else {
-        this.charge[side] = Math.max(0, this.charge[side] - dt * 1.6);
+        this.charge[side] = Math.max(0, this.charge[side] - dt * 0.85);
       }
 
       if (hasHand && this.charge[side] >= 1.0 && this.fireCooldown[side] <= 0) {
         this.charge[side] -= 1.0;
-        this.fireCooldown[side] = 0.18;
+        this.fireCooldown[side] = 0.16;
         this.launchLightningBolt(side, motion);
       }
     });
