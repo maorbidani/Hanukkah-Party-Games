@@ -327,11 +327,11 @@ export class HandTracker {
     this.fingers = nextFingers;
   }
 
-  /**
-   * Hardware-accelerated 50px+ neon ring marker (zero shadowBlur) around each player's palm center (Landmark 9)
-   * so each player sees one clear, bright cursor from 2 meters away in ALL 9 games.
-   */
-  public drawFingerOrbs(ctx: CanvasRenderingContext2D, viewW: number, viewH: number): void {
+  public getLastUpdateMs(): number {
+    return this.lastUpdateMs;
+  }
+
+  public drawTrailSparks(ctx: CanvasRenderingContext2D): void {
     for (const sp of this.trailSparks) {
       ctx.save();
       ctx.globalAlpha = Math.max(0, sp.alpha);
@@ -341,6 +341,13 @@ export class HandTracker {
       ctx.fill();
       ctx.restore();
     }
+  }
+
+  /**
+   * Hardware-accelerated 50px+ neon ring marker (fallback generic cursor).
+   */
+  public drawFingerOrbs(ctx: CanvasRenderingContext2D, viewW: number, viewH: number): void {
+    this.drawTrailSparks(ctx);
 
     const pulse = 1 + Math.sin(this.lastUpdateMs * 0.012) * 0.08;
     // Guaranteed minimum 50px diameter neon ring (25px radius) visible from 2 meters away

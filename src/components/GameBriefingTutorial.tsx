@@ -20,8 +20,8 @@ export const BRIEFING_SCRIPTS: Record<
   sufganiyot: {
     title: 'משימת הסופגניות! 🍩',
     speech:
-      'הניפו ידיים באוויר ותפסו כמה שיותר סופגניות! היזהרו לא לגעת בפצצות! מוכנים?',
-    display: 'הניפו ידיים באוויר ותפסו סופגניות מתוקות — היזהרו מהפצצות שמורידות נקודות!',
+      'הזיזו את הפה באוויר ואכלו כמה שיותר סופגניות מתוקות! היזהרו לא לאכול פצצות! מוכנים?',
+    display: 'הזיזו את הפה באוויר ואכלו סופגניות מתוקות — היזהרו מהפצצות שמורידות נקודות!',
     gradient: 'from-rose-600/95 via-amber-600/95 to-orange-600/95',
   },
   hanukkiah: {
@@ -76,8 +76,8 @@ export const BRIEFING_SCRIPTS: Record<
   duel: {
     title: 'דו-קרב פצצות ורימונים! 💣',
     speech:
-      'קרב רימונים ופצצות! געו או הכו ברימונים ובפצצות שבצד שלכם כדי לזרוק אותם על היריב! כל פגיעה מורידה ליריב קצת חיים עד שיורדים לאפס אחוזים! מוכנים?',
-    display: 'הכו או לחצו על הרימונים והפצצות בצד שלכם כדי לזרוק ליריב — מורידים חיים בהדרגה עד 0%!',
+      'קרב רימונים ופצצות! תפסו ביד רימון או פצצה בצד שלכם, משכו אחורה לתנופה וזרקו קדימה לעבר היריב כדי להוריד לו חיים עד אפס אחוזים! מוכנים?',
+    display: 'תפסו ביד רימון או פצצה, משכו אחורה לתנופה וזרקו קדימה ליריב עד 0%!',
     gradient: 'from-rose-600/95 via-red-700/95 to-amber-600/95',
   },
   hanukkahhunt: {
@@ -318,10 +318,29 @@ export const GameBriefingTutorial: React.FC<GameBriefingTutorialProps> = ({
           ctx.globalAlpha = 1;
         }
 
-        // Virtual hand moves to donut, then pulls away from bomb
+        // Chomping mouth cursor eats donut, then pulls away from bomb
         const hx = cycle < 1.35 ? 230 - (cycle / 1.35) * 85 : cycle < 2.2 ? 145 : 145 - (cycle - 2.2) * 35;
         const hy = cycle < 1.35 ? 150 - (cycle / 1.35) * 65 : 85;
-        drawVirtualHand(ctx, hx, hy);
+        const jawOpen = donutHit && cycle < 1.65 ? 6 : 12 + Math.sin(t * 10) * 4;
+        ctx.save();
+        ctx.translate(hx, hy);
+        ctx.fillStyle = 'rgba(0, 240, 255, 0.28)';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 32, 26, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#4C0519';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 24, jawOpen, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(-14, -jawOpen, 28, 5);
+        ctx.fillRect(-12, jawOpen - 5, 24, 5);
+        ctx.strokeStyle = '#E11D48';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 24, jawOpen, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
       } else if (mode === 'hanukkiah') {
         const cycle = t % 5.0;
         const grabbed = cycle > 1.2;
@@ -738,31 +757,59 @@ export const GameBriefingTutorial: React.FC<GameBriefingTutorialProps> = ({
         ctx.fill();
         ctx.stroke();
 
-        // Left hand hits grenade -> grenade arcs across divider -> explodes on right!
-        const hitTime = 0.85;
-        const impactTime = 2.45;
-        const hx = cycle < hitTime ? 55 + (cycle / hitTime) * 55 : 110;
+        // Left hand grabs grenade (0..0.6s) -> pulls back for wind-up (0.6..1.35s) -> throws forward (1.35..1.75s) -> arcs across divider -> explodes!
+        const grabEnd = 0.55;
+        const pullEnd = 1.3;
+        const throwEnd = 1.65;
+        const impactTime = 2.65;
+        let hx = 135;
         const hy = 132;
-        drawVirtualHand(ctx, hx, hy, 'rgba(56, 189, 248, 0.9)');
+        if (cycle < grabEnd) {
+          hx = 165 - (cycle / grabEnd) * 30;
+        } else if (cycle < pullEnd) {
+          const pp = (cycle - grabEnd) / (pullEnd - grabEnd);
+          hx = 135 - pp * 70; // pull back left
+        } else if (cycle < throwEnd) {
+          const tp = (cycle - pullEnd) / (throwEnd - pullEnd);
+          hx = 65 + tp * 105; // snap forward right
+        } else {
+          hx = 170;
+        }
 
-        if (cycle < hitTime) {
-          // Olive green grenade waiting on left
+        const isCharged = cycle >= pullEnd && cycle < throwEnd;
+        drawVirtualHand(ctx, hx, hy, isCharged ? 'rgba(74, 222, 128, 0.95)' : 'rgba(56, 189, 248, 0.9)');
+
+        if (cycle < grabEnd) {
           ctx.strokeStyle = '#38BDF8';
           ctx.lineWidth = 2.5;
           ctx.beginPath();
-          ctx.arc(110, 132, 23, 0, Math.PI * 2);
+          ctx.arc(135, 132, 23, 0, Math.PI * 2);
           ctx.stroke();
 
           ctx.fillStyle = '#4D7C0F';
           ctx.strokeStyle = '#BEF264';
           ctx.beginPath();
-          ctx.ellipse(110, 134, 13, 16, 0, 0, Math.PI * 2);
+          ctx.ellipse(135, 134, 13, 16, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        } else if (cycle < throwEnd) {
+          // Held grenade following hand pullback -> forward snap
+          ctx.strokeStyle = isCharged ? '#4ADE80' : '#FACC15';
+          ctx.lineWidth = 3.5;
+          ctx.beginPath();
+          ctx.arc(hx, hy - 8, 22, 0, Math.PI * 2);
+          ctx.stroke();
+
+          ctx.fillStyle = '#4D7C0F';
+          ctx.strokeStyle = '#BEF264';
+          ctx.beginPath();
+          ctx.ellipse(hx, hy - 8, 13, 16, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
         } else if (cycle < impactTime) {
-          const p = (cycle - hitTime) / (impactTime - hitTime);
-          const gx = 110 + p * 240;
-          const gy = 132 - Math.sin(p * Math.PI) * 52;
+          const p = (cycle - throwEnd) / (impactTime - throwEnd);
+          const gx = 170 + p * 180;
+          const gy = 124 - Math.sin(p * Math.PI) * 52;
           ctx.save();
           ctx.translate(gx, gy);
           ctx.rotate(p * 8);

@@ -56,6 +56,13 @@ export class HanukkiahGame {
     this.sparks = [];
   }
 
+  public getHoldingShamashState(): Partial<Record<PlayerSide, boolean>> {
+    return {
+      left: this.boards.left.shamashGrabbed && this.boards.left.completedAt === null,
+      right: this.boards.right.shamashGrabbed && this.boards.right.completedAt === null,
+    };
+  }
+
   private getCornerShamashPos(side: PlayerSide): { nx: number; ny: number } {
     return {
       nx: side === 'left' ? 0.09 : 0.91,

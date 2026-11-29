@@ -10,7 +10,7 @@ interface ProjectileItem {
   targetSide: PlayerSide;
   kind: ProjectileKind;
   damage: number;
-  state: 'waiting' | 'flying';
+  state: 'waiting' | 'held' | 'flying';
   x: number; // normalized 0..1
   y: number; // normalized 0..1
   startX: number;
@@ -25,6 +25,13 @@ interface ProjectileItem {
   bobPhase: number;
   spawnGrace: number; // seconds before newly spawned item can trigger
   mustExitHandFirst: boolean;
+  // Grab -> wind-up pullback -> forward throw state
+  grabX: number;
+  peakFrontX: number;
+  peakBackX: number;
+  windUpCharged: boolean;
+  pullProgress: number; // 0..1
+  lostHandTimer: number;
 }
 
 interface ExplosionParticle {
@@ -56,6 +63,10 @@ interface FloatingDamage {
   vy: number;
 }
 
+const REQUIRED_PULLBACK = 0.055; // pull back 5.5% of screen width toward own edge to charge wind-up
+const REQUIRED_FORWARD_FAST = 0.042; // snappy forward snap distance when speed >= 0.25/s
+const REQUIRED_FORWARD_STEADY = 0.078; // steady forward push distance guaranteed to release throw
+
 export class DuelGame {
   private items: ProjectileItem[] = [];
   private particles: ExplosionParticle[] = [];
@@ -67,6 +78,10 @@ export class DuelGame {
   private throwCooldown: Record<PlayerSide, number> = { left: 0, right: 0 };
   private shakeTimer: Record<PlayerSide, number> = { left: 0, right: 0 };
   private hitFlash: Record<PlayerSide, number> = { left: 0, right: 0 };
+  private lastHandState: Record<PlayerSide, { x: number; vx: number } | null> = {
+    left: null,
+    right: null,
+  };
   private koTriggered = false;
 
   public reset(): void {
@@ -79,9 +94,10 @@ export class DuelGame {
     this.throwCooldown = { left: 0, right: 0 };
     this.shakeTimer = { left: 0, right: 0 };
     this.hitFlash = { left: 0, right: 0 };
+    this.lastHandState = { left: null, right: null };
     this.koTriggered = false;
 
-    // Seed 2 ready projectiles on each half immediately so players can throw right away
+    // Seed 2 ready projectiles on each half immediately so players can grab & throw right away
     this.spawnProjectile('left', null);
     this.spawnProjectile('left', null);
     this.spawnProjectile('right', null);
@@ -92,23 +108,37 @@ export class DuelGame {
     return this.koTriggered;
   }
 
+  public getHeldState(): Partial<Record<PlayerSide, { charged: boolean; progress: number }>> {
+    const res: Partial<Record<PlayerSide, { charged: boolean; progress: number }>> = {};
+    for (const item of this.items) {
+      if (item.state === 'held') {
+        res[item.ownerSide] = {
+          charged: item.windUpCharged,
+          progress: item.pullProgress,
+        };
+      }
+    }
+    return res;
+  }
+
   private spawnProjectile(side: PlayerSide, handPos: { normX: number; normY: number } | null): void {
     const isHeavyBomb = Math.random() < 0.25;
     const kind: ProjectileKind = isHeavyBomb ? 'bomb' : 'grenade';
-    const damage = isHeavyBomb ? 6 : 4; // Paced damage (25 grenades or ~17 bombs for KO so HP doesn't run out too fast)
+    const damage = isHeavyBomb ? 6 : 4; // Paced damage (25 grenades or ~17 bombs for KO)
     const targetSide: PlayerSide = side === 'left' ? 'right' : 'left';
 
-    let chosenX = side === 'left' ? 0.25 : 0.75;
+    let chosenX = side === 'left' ? 0.30 : 0.70;
     let chosenY = 0.5;
 
+    // Spawn comfortably inward from outer edges so there is ample room behind to pull back for wind-up
     for (let attempt = 0; attempt < 10; attempt++) {
-      const candX = side === 'left' ? 0.11 + Math.random() * 0.30 : 0.59 + Math.random() * 0.30;
-      const candY = 0.28 + Math.random() * 0.48;
+      const candX = side === 'left' ? 0.20 + Math.random() * 0.21 : 0.59 + Math.random() * 0.21;
+      const candY = 0.28 + Math.random() * 0.46;
 
       const farFromHand =
-        !handPos || Math.hypot(candX - handPos.normX, candY - handPos.normY) >= 0.15;
+        !handPos || Math.hypot(candX - handPos.normX, candY - handPos.normY) >= 0.14;
       const farFromOthers = this.items
-        .filter((it) => it.ownerSide === side && it.state === 'waiting')
+        .filter((it) => it.ownerSide === side && it.state !== 'flying')
         .every((it) => Math.hypot(candX - it.x, candY - it.y) >= 0.13);
 
       chosenX = candX;
@@ -132,14 +162,20 @@ export class DuelGame {
       targetX: chosenX,
       targetY: chosenY,
       progress: 0,
-      flightSpeed: isHeavyBomb ? 1.5 : 1.75,
+      flightSpeed: isHeavyBomb ? 1.55 : 1.8,
       radius: isHeavyBomb ? 0.044 : 0.04,
       rotation: (Math.random() - 0.5) * 0.3,
       rotSpeed: (Math.random() - 0.5) * 1.5,
       bobPhase: Math.random() * Math.PI * 2,
-      spawnGrace: 0.25,
+      spawnGrace: 0.2,
       mustExitHandFirst:
-        handPos !== null && Math.hypot(chosenX - handPos.normX, chosenY - handPos.normY) < 0.14,
+        handPos !== null && Math.hypot(chosenX - handPos.normX, chosenY - handPos.normY) < 0.13,
+      grabX: chosenX,
+      peakFrontX: chosenX,
+      peakBackX: chosenX,
+      windUpCharged: false,
+      pullProgress: 0,
+      lostHandTimer: 0,
     });
   }
 
@@ -153,7 +189,7 @@ export class DuelGame {
         ? 0.12 + Math.random() * 0.28
         : 0.60 + Math.random() * 0.28;
     item.targetY = 0.28 + Math.random() * 0.46;
-    item.rotSpeed = item.ownerSide === 'left' ? 8.5 : -8.5;
+    item.rotSpeed = item.ownerSide === 'left' ? 9.0 : -9.0;
 
     soundEngine.playSugarThrow();
   }
@@ -212,23 +248,38 @@ export class DuelGame {
   ): boolean {
     let hpChanged = false;
     const aspect = width / Math.max(1, height);
+    const liveHands: Record<PlayerSide, { normX: number; normY: number } | null> = {
+      left: motion.getPrimaryHandPos('left'),
+      right: motion.getPrimaryHandPos('right'),
+    };
+    const handVx: Record<PlayerSide, number> = { left: 0, right: 0 };
 
     (['left', 'right'] as PlayerSide[]).forEach((side) => {
       this.shakeTimer[side] = Math.max(0, this.shakeTimer[side] - dt);
       this.hitFlash[side] = Math.max(0, this.hitFlash[side] - dt * 3.0);
       this.throwCooldown[side] = Math.max(0, this.throwCooldown[side] - dt);
 
+      const pos = liveHands[side];
+      const prev = this.lastHandState[side];
+      if (pos) {
+        const vx = prev ? (pos.normX - prev.x) / Math.max(0.01, dt) : 0;
+        handVx[side] = vx;
+        this.lastHandState[side] = { x: pos.normX, vx };
+      } else {
+        this.lastHandState[side] = null;
+      }
+
       if (this.koTriggered) return;
 
-      const waitingCount = this.items.filter(
-        (it) => it.ownerSide === side && it.state === 'waiting'
+      const ownedReadyCount = this.items.filter(
+        (it) => it.ownerSide === side && it.state !== 'flying'
       ).length;
 
-      if (waitingCount < 3) {
+      if (ownedReadyCount < 3) {
         this.spawnCooldown[side] -= dt;
         if (this.spawnCooldown[side] <= 0) {
-          this.spawnProjectile(side, motion.getPrimaryHandPos(side));
-          this.spawnCooldown[side] = 0.8;
+          this.spawnProjectile(side, pos);
+          this.spawnCooldown[side] = 0.75;
         }
       }
     });
@@ -240,11 +291,11 @@ export class DuelGame {
         item.bobPhase += dt * 3.4;
         item.spawnGrace = Math.max(0, item.spawnGrace - dt);
         const drawY = item.y + Math.sin(item.bobPhase) * 0.012;
-        const rx = item.radius * 1.65;
-        const ry = item.radius * aspect * 1.65;
+        const rx = item.radius * 1.7;
+        const ry = item.radius * aspect * 1.7;
+        const handPos = liveHands[item.ownerSide];
 
         if (item.mustExitHandFirst) {
-          const handPos = motion.getPrimaryHandPos(item.ownerSide);
           const stillInside =
             handPos !== null &&
             Math.abs(handPos.normX - item.x) < rx * 1.05 &&
@@ -254,20 +305,108 @@ export class DuelGame {
           }
         }
 
-        if (!this.koTriggered && item.spawnGrace <= 0 && this.throwCooldown[item.ownerSide] <= 0) {
+        const alreadyHolding = this.items.some(
+          (other) => other.ownerSide === item.ownerSide && other.state === 'held'
+        );
+
+        if (
+          !this.koTriggered &&
+          !alreadyHolding &&
+          item.spawnGrace <= 0 &&
+          this.throwCooldown[item.ownerSide] <= 0
+        ) {
           const selectRes = motion.checkIntentionalSelect(item.ownerSide, item.x, drawY, rx, ry);
-          const sweepHit = !item.mustExitHandFirst && motion.getRegionMotion(item.x, drawY, rx, ry) > 0.25;
+          const handInside =
+            !item.mustExitHandFirst &&
+            handPos !== null &&
+            Math.hypot((handPos.normX - item.x) / rx, (handPos.normY - drawY) / ry) <= 1.0;
+          const regionHit =
+            !item.mustExitHandFirst && motion.getRegionMotion(item.x, drawY, rx, ry) > 0.25;
           const allowedSelect = selectRes.hit && (!selectRes.viaHand || !item.mustExitHandFirst);
 
-          if (allowedSelect || sweepHit) {
-            item.y = drawY;
-            this.throwCooldown[item.ownerSide] = 0.15;
+          if (allowedSelect || handInside || regionHit) {
+            item.state = 'held';
+            item.x = handPos ? handPos.normX : item.x;
+            item.y = handPos ? handPos.normY : drawY;
+            item.grabX = item.x;
+            item.peakFrontX = item.x;
+            item.peakBackX = item.x;
+            item.windUpCharged = false;
+            item.pullProgress = 0;
+            item.lostHandTimer = 0;
+            soundEngine.playShamashGrab();
+          }
+        }
+
+        activeItems.push(item);
+      } else if (item.state === 'held') {
+        const side = item.ownerSide;
+        const forwardDir = side === 'left' ? 1 : -1;
+        const backDir = -forwardDir;
+        const handPos = liveHands[side];
+
+        if (!handPos) {
+          item.lostHandTimer += dt;
+          // If player swung hard across the center divider while charged, complete the throw!
+          const nearDivider = side === 'left' ? item.x >= 0.37 : item.x <= 0.63;
+          if (item.windUpCharged && nearDivider) {
+            this.throwCooldown[side] = 0.16;
+            this.launchProjectile(item);
+            activeItems.push(item);
+            continue;
+          }
+          if (item.lostHandTimer > 0.55) {
+            // Safely release back to waiting if player dropped their hand away
+            item.state = 'waiting';
+            item.spawnGrace = 0.2;
+            item.windUpCharged = false;
+            item.pullProgress = 0;
+          }
+          activeItems.push(item);
+          continue;
+        }
+
+        item.lostHandTimer = 0;
+        item.x =
+          side === 'left'
+            ? Math.max(0.04, Math.min(0.46, handPos.normX))
+            : Math.max(0.54, Math.min(0.96, handPos.normX));
+        item.y = Math.max(0.16, Math.min(0.9, handPos.normY));
+
+        if (!item.windUpCharged) {
+          // Track furthest forward position before pullback starts
+          if ((item.x - item.peakFrontX) * forwardDir > 0) {
+            item.peakFrontX = item.x;
+          }
+          const pullDist = (item.x - item.peakFrontX) * backDir;
+          item.pullProgress = Math.max(0, Math.min(1, pullDist / REQUIRED_PULLBACK));
+
+          if (pullDist >= REQUIRED_PULLBACK) {
+            item.windUpCharged = true;
+            item.pullProgress = 1;
+            item.peakBackX = item.x;
+            soundEngine.playTorchTone(3);
+          }
+        } else {
+          // Keep expanding peakBackX if hand pulls even further back
+          if ((item.x - item.peakBackX) * backDir > 0) {
+            item.peakBackX = item.x;
+          }
+          const forwardDist = (item.x - item.peakBackX) * forwardDir;
+          const forwardVel = handVx[side] * forwardDir;
+
+          if (
+            (forwardDist >= REQUIRED_FORWARD_FAST && forwardVel >= 0.25) ||
+            forwardDist >= REQUIRED_FORWARD_STEADY
+          ) {
+            this.throwCooldown[side] = 0.16;
             this.launchProjectile(item);
           }
         }
 
         activeItems.push(item);
       } else {
+        // Flying across center divider to opponent's side
         item.progress += item.flightSpeed * dt;
         item.rotation += item.rotSpeed * dt;
 
@@ -275,7 +414,6 @@ export class DuelGame {
         item.x = item.startX + (item.targetX - item.startX) * item.progress;
         item.y = item.startY + (item.targetY - item.startY) * item.progress - arcLift;
 
-        // Smoke & fuse spark trail while flying across divider
         if (this.particles.length < 140) {
           this.particles.push({
             x: item.x * width + (Math.random() - 0.5) * 8,
@@ -311,7 +449,6 @@ export class DuelGame {
 
     this.items = activeItems;
 
-    // Update shockwave rings
     const activeRings: ShockwaveRing[] = [];
     for (const r of this.rings) {
       r.radius += (r.maxRadius - r.radius) * Math.min(1, dt * 11);
@@ -320,7 +457,6 @@ export class DuelGame {
     }
     this.rings = activeRings;
 
-    // Update explosion particles
     const activeParticles: ExplosionParticle[] = [];
     for (const p of this.particles) {
       p.x += p.vx * dt;
@@ -331,7 +467,6 @@ export class DuelGame {
     }
     this.particles = activeParticles;
 
-    // Update floating -4% / -6% popups
     const activePopups: FloatingDamage[] = [];
     for (const pop of this.popups) {
       pop.y += pop.vy * dt;
@@ -365,21 +500,27 @@ export class DuelGame {
         ctx.strokeRect(xStart + 5, 5, halfW - 10, height - 10);
       }
 
+      const heldItem = this.items.find((it) => it.ownerSide === side && it.state === 'held');
+      const hint = heldItem
+        ? heldItem.windUpCharged
+          ? 'עכשיו זרקו קדימה לעבר היריב! 💥'
+          : 'משכו אחורה לתנופה... ↩️'
+        : 'תפסו רימון, משכו אחורה וזרקו קדימה! 💣';
+
       const centerX = xStart + halfW / 2 + shakeAmt;
       const labelFontSize = Math.max(11, Math.min(14, Math.round(halfW * 0.065)));
       ctx.font = `700 ${labelFontSize}px Rubik, sans-serif`;
       ctx.textAlign = 'center';
       ctx.lineWidth = 4;
       ctx.strokeStyle = 'rgba(9, 18, 44, 0.9)';
-      const hint = 'הכו או לחצו על הרימון והפצצה כדי לזרוק ליריב! 💣';
       ctx.strokeText(hint, centerX, height - 22, halfW * 0.92);
-      ctx.fillStyle = '#FEF08A';
+      ctx.fillStyle = heldItem?.windUpCharged ? '#4ADE80' : '#FEF08A';
       ctx.fillText(hint, centerX, height - 22, halfW * 0.92);
 
       ctx.restore();
     });
 
-    // 2. Draw waiting & flying grenades/bombs
+    // 2. Draw waiting, held (with wind-up indicator), and flying grenades/bombs
     for (const item of this.items) {
       const cx = item.x * width;
       const cy =
@@ -387,13 +528,14 @@ export class DuelGame {
       const scale =
         item.state === 'flying'
           ? 1 + Math.sin(Math.min(1, item.progress) * Math.PI) * 0.38
+          : item.state === 'held'
+          ? 1.16
           : 1;
       const r = Math.max(19, item.radius * width) * scale;
 
       ctx.save();
       ctx.translate(cx, cy);
 
-      // Clear glowing target ring when waiting on player's side
       if (item.state === 'waiting') {
         const pulse = 1 + Math.sin(now * 0.009 + item.id) * 0.08;
         const ringColor = item.ownerSide === 'left' ? '#38BDF8' : '#FACC15';
@@ -406,6 +548,46 @@ export class DuelGame {
         ctx.fillStyle =
           item.ownerSide === 'left' ? 'rgba(56, 189, 248, 0.16)' : 'rgba(250, 204, 21, 0.16)';
         ctx.fill();
+      } else if (item.state === 'held') {
+        // Circular wind-up charge meter around the held grenade/bomb
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 1.48, 0, Math.PI * 2);
+        ctx.stroke();
+
+        const pct = item.windUpCharged ? 1 : item.pullProgress;
+        if (pct > 0.02) {
+          ctx.strokeStyle = item.windUpCharged ? '#4ADE80' : '#38BDF8';
+          ctx.lineWidth = 6;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.arc(0, 0, r * 1.48, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Bold directional guidance arrow: backward to charge, forward to throw!
+        const forwardDir = item.ownerSide === 'left' ? 1 : -1;
+        const arrowDir = item.windUpCharged ? forwardDir : -forwardDir;
+        const arrowColor = item.windUpCharged ? '#4ADE80' : '#FACC15';
+        const arrowDist = r * 1.85 + Math.sin(now * 0.015) * 6;
+        const ax = arrowDir * arrowDist;
+
+        ctx.strokeStyle = arrowColor;
+        ctx.fillStyle = arrowColor;
+        ctx.lineWidth = 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(arrowDir * r * 1.2, 0);
+        ctx.lineTo(ax, 0);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(ax + arrowDir * 12, 0);
+        ctx.lineTo(ax - arrowDir * 4, -9);
+        ctx.lineTo(ax - arrowDir * 4, 9);
+        ctx.closePath();
+        ctx.fill();
       }
 
       ctx.rotate(item.rotation);
@@ -416,7 +598,6 @@ export class DuelGame {
       }
       ctx.restore();
 
-      // Subtle damage pill badge under waiting projectile
       if (item.state === 'waiting') {
         ctx.save();
         ctx.font = '800 12px Fredoka, Rubik, sans-serif';
@@ -471,7 +652,6 @@ export class DuelGame {
   }
 
   private drawGrenade(ctx: CanvasRenderingContext2D, r: number, now: number): void {
-    // Top cap & safety lever
     ctx.fillStyle = '#94A3B8';
     ctx.fillRect(-r * 0.22, -r * 1.04, r * 0.44, r * 0.28);
     ctx.strokeStyle = '#E2E8F0';
@@ -480,7 +660,6 @@ export class DuelGame {
     ctx.arc(-r * 0.36, -r * 0.88, r * 0.2, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Olive-green pineapple grenade body
     const bodyGrad = ctx.createRadialGradient(-r * 0.25, -r * 0.2, r * 0.1, 0, r * 0.08, r);
     bodyGrad.addColorStop(0, '#84CC16');
     bodyGrad.addColorStop(0.55, '#4D7C0F');
@@ -493,7 +672,6 @@ export class DuelGame {
     ctx.fill();
     ctx.stroke();
 
-    // Segmented waffle grid lines
     ctx.strokeStyle = 'rgba(26, 46, 5, 0.65)';
     ctx.lineWidth = Math.max(1.5, r * 0.06);
     ctx.beginPath();
@@ -507,7 +685,6 @@ export class DuelGame {
     ctx.lineTo(0, r * 0.92);
     ctx.stroke();
 
-    // Glowing spark on top
     const pulse = 0.85 + Math.sin(now * 0.025) * 0.25;
     ctx.fillStyle = '#FACC15';
     ctx.beginPath();
@@ -516,7 +693,6 @@ export class DuelGame {
   }
 
   private drawHeavyBomb(ctx: CanvasRenderingContext2D, r: number, now: number): void {
-    // Curved fuse
     ctx.strokeStyle = '#F59E0B';
     ctx.lineWidth = Math.max(3, r * 0.12);
     ctx.lineCap = 'round';
@@ -525,7 +701,6 @@ export class DuelGame {
     ctx.quadraticCurveTo(r * 0.35, -r * 1.18, r * 0.58, -r * 0.96);
     ctx.stroke();
 
-    // Sparkling fuse tip
     const pulse = 0.85 + Math.sin(now * 0.03) * 0.25;
     ctx.fillStyle = '#FACC15';
     ctx.beginPath();
@@ -536,7 +711,6 @@ export class DuelGame {
     ctx.arc(r * 0.6, -r * 0.96, r * 0.12 * pulse, 0, Math.PI * 2);
     ctx.fill();
 
-    // Heavy iron sphere
     const bombGrad = ctx.createRadialGradient(-r * 0.28, -r * 0.28, r * 0.1, 0, 0, r);
     bombGrad.addColorStop(0, '#64748B');
     bombGrad.addColorStop(0.5, '#1E293B');
@@ -549,7 +723,6 @@ export class DuelGame {
     ctx.fill();
     ctx.stroke();
 
-    // Fiery flame emblem in center
     ctx.fillStyle = '#F97316';
     ctx.beginPath();
     ctx.arc(0, r * 0.06, r * 0.28, 0, Math.PI * 2);

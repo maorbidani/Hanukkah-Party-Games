@@ -21,6 +21,7 @@ import {
 } from '../types/game';
 import { HandTracker } from '../vision/handTracker';
 import { MotionDetector } from '../vision/motionDetector';
+import { buildCursorList, drawGameCursors } from '../vision/playerCursors';
 import { GameBriefingTutorial } from './GameBriefingTutorial';
 
 interface GameArenaProps {
@@ -330,7 +331,18 @@ export const GameArena: React.FC<GameArenaProps> = ({
         }
       }
 
-      handTracker.drawFingerOrbs(ctx, w, h);
+      handTracker.drawTrailSparks(ctx);
+      const cursorPoints = buildCursorList(
+        handTracker.getFingers(),
+        motion.getPointerFallbackPositions(),
+        w,
+        h
+      );
+      drawGameCursors(ctx, cursorPoints, w, h, mode, gameplayActiveRef.current, now, {
+        eatFlash: mode === 'sufganiyot' ? sufganiyot.getEatFlashState() : undefined,
+        duelHeld: mode === 'duel' ? duel.getHeldState() : undefined,
+        hanukkiahHolding: mode === 'hanukkiah' ? hanukkiah.getHoldingShamashState() : undefined,
+      });
 
       rafId = requestAnimationFrame(loop);
     };

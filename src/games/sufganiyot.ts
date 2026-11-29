@@ -47,6 +47,7 @@ export class SufganiyotGame {
   private popups: FloatingText[] = [];
   private nextId = 1;
   private spawnTimer = 0;
+  private eatFlash: Record<PlayerSide, number> = { left: 0, right: 0 };
 
   public reset(): void {
     this.items = [];
@@ -54,6 +55,11 @@ export class SufganiyotGame {
     this.popups = [];
     this.nextId = 1;
     this.spawnTimer = 0.25;
+    this.eatFlash = { left: 0, right: 0 };
+  }
+
+  public getEatFlashState(): Partial<Record<PlayerSide, number>> {
+    return { ...this.eatFlash };
   }
 
   private spawnPair(): void {
@@ -150,6 +156,8 @@ export class SufganiyotGame {
     scores: PlayerScores
   ): boolean {
     let scoreChanged = false;
+    this.eatFlash.left = Math.max(0, this.eatFlash.left - dt * 4.5);
+    this.eatFlash.right = Math.max(0, this.eatFlash.right - dt * 4.5);
 
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0) {
@@ -189,6 +197,7 @@ export class SufganiyotGame {
 
           if (item.kind === 'donut') {
             scores[item.side] += 1;
+            this.eatFlash[item.side] = 1.0;
             soundEngine.playBite();
           } else {
             scores[item.side] = Math.max(0, scores[item.side] - 1);

@@ -177,6 +177,16 @@ export class MotionDetector {
     return null;
   }
 
+  public getPointerFallbackPositions(): Partial<Record<PlayerSide, { normX: number; normY: number }>> {
+    if (!this.lastPointerPos || performance.now() - this.lastPointerPos.time > 1800) {
+      return {};
+    }
+    const side: PlayerSide = this.lastPointerPos.x < 0.5 ? 'left' : 'right';
+    return {
+      [side]: { normX: this.lastPointerPos.x, normY: this.lastPointerPos.y },
+    };
+  }
+
   /**
    * Returns true if the player intentionally clicked/tapped inside the ellipse (mouse/touch)
    * OR moved their tracked MediaPipe hand into the ellipse. Ignores passive mouse hover!
