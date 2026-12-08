@@ -35,8 +35,15 @@ export class MotionDetector {
   private trackedFingers: TrackedFinger[] = [];
   private handTrackingActive: boolean = false;
   private sensitivity: SensitivityLevel = 'medium';
-  private lastPixelDiffMs: number = 0;
+  private lastPixelDiffMs: number = -1000;
   private pixelDiffIntervalMs: number = 90;
+  private lowLightMode: boolean = false;
+  private prevMeanLuma: number | null = null;
+  private lastFingerSeenAt: Record<PlayerSide, number> = { left: 0, right: 0 };
+  private lowLightCentroid: Record<
+    PlayerSide,
+    { normX: number; normY: number; prevNormX: number; prevNormY: number; time: number } | null
+  > = { left: null, right: null };
 
   constructor() {
     this.offscreenCanvas = document.createElement('canvas');
@@ -56,6 +63,18 @@ export class MotionDetector {
     this.sensitivity = level;
   }
 
+  public setLowLightMode(enabled: boolean): void {
+    this.lowLightMode = enabled;
+    if (!enabled) {
+      this.prevMeanLuma = null;
+      this.lowLightCentroid = { left: null, right: null };
+    }
+  }
+
+  public isLowLightMode(): boolean {
+    return this.lowLightMode;
+  }
+
   public setHandTrackingActive(active: boolean): void {
     this.handTrackingActive = active;
   }
@@ -66,15 +85,41 @@ export class MotionDetector {
 
   public setTrackedFingers(fingers: TrackedFinger[]): void {
     this.trackedFingers = fingers;
+    if (fingers.length > 0) {
+      const now = performance.now();
+      for (const f of fingers) {
+        this.lastFingerSeenAt[f.side] = now;
+      }
+    }
+  }
+
+  private isSideFallbackActive(side: PlayerSide, now: number = performance.now()): boolean {
+    if (!this.handTrackingActive) {
+      return true;
+    }
+    if (!this.lowLightMode) {
+      return false;
+    }
+    for (const f of this.trackedFingers) {
+      if (f.side === side) {
+        return false;
+      }
+    }
+    const lastSeen = this.lastFingerSeenAt[side];
+    return lastSeen === 0 || now - lastSeen >= 350;
   }
 
   public reset(): void {
     this.prevLuma = null;
+    this.prevMeanLuma = null;
     this.motionGrid.fill(0);
     this.pointerSegments = [];
     this.pendingTaps = [];
     this.lastPointerPos = null;
     this.trackedFingers = [];
+    this.lastFingerSeenAt = { left: 0, right: 0 };
+    this.lowLightCentroid = { left: null, right: null };
+    this.lastPixelDiffMs = -1000;
   }
 
   /**
@@ -159,7 +204,7 @@ export class MotionDetector {
   }
 
   /**
-   * Returns the primary hand position (MediaPipe palm center or active pointer) on a player's half.
+   * Returns the primary hand position (MediaPipe palm center, active pointer, or dark-mode motion centroid) on a player's half.
    */
   public getPrimaryHandPos(side: PlayerSide): { normX: number; normY: number } | null {
     const hand = this.trackedFingers.find((f) => f.side === side);
@@ -167,10 +212,18 @@ export class MotionDetector {
       return { normX: hand.normX, normY: hand.normY };
     }
 
-    if (this.lastPointerPos && performance.now() - this.lastPointerPos.time < 2500) {
+    const now = performance.now();
+    if (this.lastPointerPos && now - this.lastPointerPos.time < 2500) {
       const pSide: PlayerSide = this.lastPointerPos.x < 0.5 ? 'left' : 'right';
       if (pSide === side) {
         return { normX: this.lastPointerPos.x, normY: this.lastPointerPos.y };
+      }
+    }
+
+    if (this.lowLightMode && this.isSideFallbackActive(side, now)) {
+      const centroid = this.lowLightCentroid[side];
+      if (centroid && now - centroid.time < 350) {
+        return { normX: centroid.normX, normY: centroid.normY };
       }
     }
 
@@ -187,9 +240,27 @@ export class MotionDetector {
     };
   }
 
+  public getActiveFallbackPositions(): Partial<Record<PlayerSide, { normX: number; normY: number }>> {
+    const now = performance.now();
+    const res = this.getPointerFallbackPositions();
+
+    if (this.lowLightMode) {
+      (['left', 'right'] as PlayerSide[]).forEach((side) => {
+        if (res[side]) return;
+        if (!this.isSideFallbackActive(side, now)) return;
+        const centroid = this.lowLightCentroid[side];
+        if (centroid && now - centroid.time < 350) {
+          res[side] = { normX: centroid.normX, normY: centroid.normY };
+        }
+      });
+    }
+
+    return res;
+  }
+
   /**
    * Returns true if the player intentionally clicked/tapped inside the ellipse (mouse/touch)
-   * OR moved their tracked MediaPipe hand into the ellipse. Ignores passive mouse hover!
+   * OR moved their tracked hand (MediaPipe or low-light motion centroid) into the ellipse.
    */
   public checkIntentionalSelect(
     side: PlayerSide,
@@ -232,12 +303,33 @@ export class MotionDetector {
       }
     }
 
+    // 3. Low-light motion centroid fallback when MediaPipe cannot see fingers in darkness
+    if (this.lowLightMode && this.isSideFallbackActive(side, now)) {
+      const centroid = this.lowLightCentroid[side];
+      if (
+        centroid &&
+        now - centroid.time < 350 &&
+        this.segmentIntersectsEllipse(
+          centroid.prevNormX,
+          centroid.prevNormY,
+          centroid.normX,
+          centroid.normY,
+          normX,
+          normY,
+          normRadiusX,
+          normRadiusY
+        )
+      ) {
+        return { hit: true, viaHand: true };
+      }
+    }
+
     return { hit: false, viaHand: false };
   }
 
   /**
-   * Updates pointer buffers and (ONLY when MediaPipe hand tracking is NOT active)
-   * updates the pixel-diff fallback motion grid.
+   * Updates pointer buffers and runs pixel-diff fallback when MediaPipe is off
+   * OR in Projector/Dark Mode when fingers disappear for >= 350ms on a side.
    */
   public update(video: HTMLVideoElement | null, viewW: number = 16, viewH: number = 9): void {
     const now = performance.now();
@@ -250,11 +342,24 @@ export class MotionDetector {
       this.pendingTaps = this.pendingTaps.filter((t) => !t.consumed && now - t.timestamp < 220);
     }
 
-    // CRITICAL: When MediaPipe Hand Tracking is active, NEVER run pixel-diff fallback!
-    // Otherwise background light flicker / camera noise causes objects to trigger by themselves.
-    if (this.handTrackingActive) {
+    // Expire stale dark-mode centroids cleanly
+    (['left', 'right'] as PlayerSide[]).forEach((side) => {
+      const c = this.lowLightCentroid[side];
+      if (c && now - c.time > 420) {
+        this.lowLightCentroid[side] = null;
+      }
+    });
+
+    const leftFallback = this.isSideFallbackActive('left', now);
+    const rightFallback = this.isSideFallbackActive('right', now);
+
+    // CRITICAL: When MediaPipe Hand Tracking is active on both sides (or outside low-light fallback),
+    // never run pixel-diff fallback so background flicker cannot self-play.
+    if (!leftFallback && !rightFallback) {
       this.motionGrid.fill(0);
       this.prevLuma = null;
+      this.prevMeanLuma = null;
+      this.lowLightCentroid = { left: null, right: null };
       return;
     }
 
@@ -263,7 +368,7 @@ export class MotionDetector {
     }
 
     if (
-      now - this.lastPixelDiffMs >= this.pixelDiffIntervalMs &&
+      (this.prevLuma === null || now - this.lastPixelDiffMs >= this.pixelDiffIntervalMs) &&
       video &&
       video.readyState >= 2 &&
       video.videoWidth > 0 &&
@@ -296,28 +401,117 @@ export class MotionDetector {
       const currentLuma = this.useBufferA ? this.lumaBufferA : this.lumaBufferB;
       this.useBufferA = !this.useBufferA;
       const threshold = this.getThreshold();
+      const totalPixels = GRID_W * GRID_H;
 
-      for (let i = 0; i < GRID_W * GRID_H; i++) {
+      let lumaSum = 0;
+      for (let i = 0; i < totalPixels; i++) {
         const p = i * 4;
         const luma = 0.299 * imageData[p] + 0.587 * imageData[p + 1] + 0.114 * imageData[p + 2];
         currentLuma[i] = luma;
+        lumaSum += luma;
+      }
 
-        if (this.prevLuma) {
-          const diff = Math.abs(luma - this.prevLuma[i]);
-          if (diff > threshold) {
-            const intensity = Math.min(1, (diff - threshold) / 34);
-            this.motionGrid[i] = Math.max(this.motionGrid[i], intensity);
+      const currMean = lumaSum / totalPixels;
+
+      if (this.prevLuma) {
+        // Subtract uniform whole-frame illumination jump caused by projector screen brightness changes
+        const globalShift =
+          this.lowLightMode && this.prevMeanLuma !== null ? currMean - this.prevMeanLuma : 0;
+        const gain =
+          this.lowLightMode && currMean < 95 ? Math.min(2.6, 105 / Math.max(15, currMean)) : 1.0;
+
+        let leftSumX = 0;
+        let leftSumY = 0;
+        let leftWeight = 0;
+        let leftActive = 0;
+
+        let rightSumX = 0;
+        let rightSumY = 0;
+        let rightWeight = 0;
+        let rightActive = 0;
+
+        const minCentroidY = Math.floor(GRID_H * 0.08);
+        const halfW = GRID_W / 2;
+
+        for (let gy = 0; gy < GRID_H; gy++) {
+          for (let gx = 0; gx < GRID_W; gx++) {
+            const idx = gy * GRID_W + gx;
+            let rawDiff = Math.abs(currentLuma[idx] - this.prevLuma[idx] - globalShift);
+            if (this.lowLightMode && rawDiff < 3.5) {
+              rawDiff = 0;
+            }
+            const diff = rawDiff * gain;
+            if (diff > threshold) {
+              const intensity = Math.min(1, (diff - threshold) / 34);
+              this.motionGrid[idx] = Math.max(this.motionGrid[idx], intensity);
+            }
+
+            if (this.lowLightMode && gy >= minCentroidY && this.motionGrid[idx] > 0.25) {
+              const val = this.motionGrid[idx];
+              const nx = (gx + 0.5) / GRID_W;
+              const ny = (gy + 0.5) / GRID_H;
+              if (gx < halfW) {
+                if (leftFallback) {
+                  leftSumX += nx * val;
+                  leftSumY += ny * val;
+                  leftWeight += val;
+                  leftActive++;
+                }
+              } else if (rightFallback) {
+                rightSumX += nx * val;
+                rightSumY += ny * val;
+                rightWeight += val;
+                rightActive++;
+              }
+            }
+          }
+        }
+
+        if (this.lowLightMode) {
+          if (leftFallback && leftActive >= 4 && leftWeight > 0) {
+            const rawX = leftSumX / leftWeight;
+            const rawY = leftSumY / leftWeight;
+            const prev = this.lowLightCentroid.left;
+            const smoothX = prev && now - prev.time < 300 ? prev.normX * 0.42 + rawX * 0.58 : rawX;
+            const smoothY = prev && now - prev.time < 300 ? prev.normY * 0.42 + rawY * 0.58 : rawY;
+            this.lowLightCentroid.left = {
+              normX: smoothX,
+              normY: smoothY,
+              prevNormX: prev ? prev.normX : smoothX,
+              prevNormY: prev ? prev.normY : smoothY,
+              time: now,
+            };
+          } else if (!leftFallback) {
+            this.lowLightCentroid.left = null;
+          }
+
+          if (rightFallback && rightActive >= 4 && rightWeight > 0) {
+            const rawX = rightSumX / rightWeight;
+            const rawY = rightSumY / rightWeight;
+            const prev = this.lowLightCentroid.right;
+            const smoothX = prev && now - prev.time < 300 ? prev.normX * 0.42 + rawX * 0.58 : rawX;
+            const smoothY = prev && now - prev.time < 300 ? prev.normY * 0.42 + rawY * 0.58 : rawY;
+            this.lowLightCentroid.right = {
+              normX: smoothX,
+              normY: smoothY,
+              prevNormX: prev ? prev.normX : smoothX,
+              prevNormY: prev ? prev.normY : smoothY,
+              time: now,
+            };
+          } else if (!rightFallback) {
+            this.lowLightCentroid.right = null;
           }
         }
       }
 
       this.prevLuma = currentLuma;
+      this.prevMeanLuma = currMean;
     }
   }
 
   /**
    * Continuous frame-to-frame sweep collision against an elliptical target region.
-   * When MediaPipe is active, STRICTLY checks tracked player palms + pointer (NEVER camera flicker!).
+   * Prefers MediaPipe palms + pointer; falls back to clustered anti-flicker pixel motion when needed.
    */
   public getRegionMotion(normX: number, normY: number, normRadiusX: number, normRadiusY: number): number {
     // 1. Continuous path sweep for MediaPipe tracked palms (Landmark 9)
@@ -364,8 +558,9 @@ export class MotionDetector {
       }
     }
 
-    // 3. Pixel-diff grid fallback ONLY when MediaPipe is unavailable/errored
-    if (this.handTrackingActive) {
+    // 3. Pixel-diff grid fallback when MediaPipe is off OR in low-light fallback on this side
+    const side: PlayerSide = normX < 0.5 ? 'left' : 'right';
+    if (!this.isSideFallbackActive(side)) {
       return 0;
     }
 
@@ -376,6 +571,7 @@ export class MotionDetector {
 
     let activeSum = 0;
     let peakVal = 0;
+    let activeCells = 0;
     let totalCount = 0;
 
     for (let gy = minY; gy <= maxY; gy++) {
@@ -389,6 +585,7 @@ export class MotionDetector {
           const val = this.motionGrid[gy * GRID_W + gx];
           if (val > 0.25) {
             activeSum += val;
+            activeCells++;
             if (val > peakVal) peakVal = val;
           }
         }
@@ -396,12 +593,12 @@ export class MotionDetector {
     }
 
     if (totalCount === 0) return 0;
+    if (this.lowLightMode && activeCells < 3) return 0;
     return Math.max(activeSum / totalCount, peakVal * 0.55);
   }
 
   /**
    * Returns overall hand motion energy (0..1+) in the left or right half of the screen.
-   * When MediaPipe is active, strictly reflects actual player hand velocity + pointer motion.
    */
   public getHalfMotion(side: 'left' | 'right'): number {
     let fingerBoost = 0;
@@ -422,7 +619,7 @@ export class MotionDetector {
       }
     }
 
-    if (this.handTrackingActive) {
+    if (!this.isSideFallbackActive(side)) {
       return Math.max(fingerBoost, pointerBoost);
     }
 
@@ -430,6 +627,7 @@ export class MotionDetector {
     const endX = side === 'left' ? Math.floor(GRID_W / 2) : GRID_W;
 
     let sum = 0;
+    let activeCells = 0;
     let count = 0;
     const startY = Math.floor(GRID_H * 0.14);
 
@@ -438,18 +636,19 @@ export class MotionDetector {
         const val = this.motionGrid[gy * GRID_W + gx];
         if (val > 0.28) {
           sum += val;
+          activeCells++;
         }
         count++;
       }
     }
 
-    const gridEnergy = count > 0 ? sum / count : 0;
+    const gridEnergy =
+      count > 0 && (!this.lowLightMode || activeCells >= 4) ? sum / count : 0;
     return Math.max(gridEnergy, fingerBoost, pointerBoost);
   }
 
   /**
    * Measures vigorous hand-waving velocity & energy (0..1.6) for rapid-fire Duel attacks.
-   * When MediaPipe is active, strictly uses tracked palm velocity + pointer velocity (zero camera noise).
    */
   public getHalfSpeedScore(side: 'left' | 'right'): number {
     let handScore = 0;
@@ -470,7 +669,7 @@ export class MotionDetector {
       }
     }
 
-    if (this.handTrackingActive) {
+    if (!this.isSideFallbackActive(side)) {
       return Math.min(1.6, Math.max(handScore, pointerScore));
     }
 
@@ -492,13 +691,17 @@ export class MotionDetector {
       }
     }
 
-    const gridRatio = count > 0 ? (sum / count) * 3.8 + (activeCells / count) * 1.1 : 0;
+    const gridRatio =
+      count > 0 && (!this.lowLightMode || activeCells >= 4)
+        ? (sum / count) * 3.8 + (activeCells / count) * 1.1
+        : 0;
     return Math.min(1.6, Math.max(handScore, pointerScore, gridRatio));
   }
 
   public drawMotionFeedback(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-    // Only draw fallback pixel-diff dots when MediaPipe isn't active at all
-    if (this.handTrackingActive || this.trackedFingers.length > 0) return;
+    const leftActive = this.isSideFallbackActive('left');
+    const rightActive = this.isSideFallbackActive('right');
+    if (!leftActive && !rightActive) return;
 
     const cellW = width / GRID_W;
     const cellH = height / GRID_H;
@@ -507,9 +710,10 @@ export class MotionDetector {
     ctx.save();
     for (let gy = 0; gy < GRID_H; gy += 2) {
       for (let gx = 0; gx < GRID_W; gx += 2) {
+        const isLeft = gx < GRID_W / 2;
+        if ((isLeft && !leftActive) || (!isLeft && !rightActive)) continue;
         const val = this.motionGrid[gy * GRID_W + gx];
         if (val > 0.3) {
-          const isLeft = gx < GRID_W / 2;
           const alpha = Math.min(maxAlpha, val * maxAlpha);
           ctx.fillStyle = isLeft
             ? `rgba(56, 189, 248, ${alpha})`

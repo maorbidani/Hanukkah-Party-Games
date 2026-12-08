@@ -45,6 +45,18 @@ export class HandTracker {
   private lastDetectMs: number = 0;
   private procCanvas: HTMLCanvasElement | null = null;
   private procCtx: CanvasRenderingContext2D | null = null;
+  private lowLightMode: boolean = false;
+  private appliedLowLight: boolean = false;
+  private isUpdatingOptions: boolean = false;
+  private readonly lowLightLut = new Uint8ClampedArray(256);
+
+  public setLowLightMode(enabled: boolean): void {
+    this.lowLightMode = enabled;
+  }
+
+  public isLowLightMode(): boolean {
+    return this.lowLightMode;
+  }
 
   public getStatus(): HandTrackerState['status'] {
     return this.status;
@@ -62,6 +74,8 @@ export class HandTracker {
     this.initPromise = (async () => {
       try {
         const vision = await FilesetResolver.forVisionTasks('/mediapipe/wasm');
+        const initialLowLight = this.lowLightMode;
+        const conf = initialLowLight ? 0.25 : 0.5;
         try {
           this.landmarker = await HandLandmarker.createFromOptions(vision, {
             baseOptions: {
@@ -70,9 +84,9 @@ export class HandTracker {
             },
             runningMode: 'VIDEO',
             numHands: 4,
-            minHandDetectionConfidence: 0.5,
-            minHandPresenceConfidence: 0.5,
-            minTrackingConfidence: 0.5,
+            minHandDetectionConfidence: conf,
+            minHandPresenceConfidence: conf,
+            minTrackingConfidence: conf,
           });
         } catch {
           this.landmarker = await HandLandmarker.createFromOptions(vision, {
@@ -82,11 +96,12 @@ export class HandTracker {
             },
             runningMode: 'VIDEO',
             numHands: 4,
-            minHandDetectionConfidence: 0.5,
-            minHandPresenceConfidence: 0.5,
-            minTrackingConfidence: 0.5,
+            minHandDetectionConfidence: conf,
+            minHandPresenceConfidence: conf,
+            minTrackingConfidence: conf,
           });
         }
+        this.appliedLowLight = initialLowLight;
         this.status = 'ready';
       } catch (err) {
         console.warn('MediaPipe HandLandmarker initialization failed, using motion fallback:', err);
@@ -95,6 +110,46 @@ export class HandTracker {
     })();
 
     return this.initPromise;
+  }
+
+  /**
+   * Ultra-fast (~0.4ms) adaptive gamma + gain night-vision lift on the 320x240 detection canvas.
+   * Brightens dark hands/fingers for MediaPipe without touching the displayed video stream.
+   */
+  private enhanceLowLightFrame(ctx: CanvasRenderingContext2D): void {
+    if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') {
+      return;
+    }
+    const imageData = ctx.getImageData(0, 0, PROC_W, PROC_H);
+    const data = imageData.data;
+    const len = data.length;
+
+    // Strided luma estimate (~4,800 samples)
+    let lumaSum = 0;
+    let sampleCount = 0;
+    for (let i = 0; i < len; i += 64) {
+      lumaSum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      sampleCount++;
+    }
+    const avgLuma = sampleCount > 0 ? lumaSum / sampleCount : 128;
+
+    // Even in moderate dimness lift contrast; in deep dark boost up to 2.75x + gamma curve
+    const gain = avgLuma < 120 ? Math.min(2.75, Math.max(1.25, 132 / Math.max(16, avgLuma))) : 1.15;
+    const gamma = avgLuma < 90 ? 0.54 : 0.72;
+
+    const lut = this.lowLightLut;
+    for (let v = 0; v < 256; v++) {
+      const lifted = Math.pow(v / 255, gamma) * 255 * gain;
+      lut[v] = lifted > 255 ? 255 : lifted < 0 ? 0 : lifted | 0;
+    }
+
+    for (let i = 0; i < len; i += 4) {
+      data[i] = lut[data[i]];
+      data[i + 1] = lut[data[i + 1]];
+      data[i + 2] = lut[data[i + 2]];
+    }
+
+    ctx.putImageData(imageData, 0, 0);
   }
 
   /**
@@ -162,8 +217,36 @@ export class HandTracker {
       return;
     }
 
+    if (
+      this.lowLightMode !== this.appliedLowLight &&
+      !this.isDetecting &&
+      !this.isUpdatingOptions &&
+      typeof this.landmarker.setOptions === 'function'
+    ) {
+      const targetLowLight = this.lowLightMode;
+      const conf = targetLowLight ? 0.25 : 0.5;
+      this.isUpdatingOptions = true;
+      this.appliedLowLight = targetLowLight;
+      void this.landmarker
+        .setOptions({
+          minHandDetectionConfidence: conf,
+          minHandPresenceConfidence: conf,
+          minTrackingConfidence: conf,
+        })
+        .catch(() => {})
+        .finally(() => {
+          this.isUpdatingOptions = false;
+        });
+      return;
+    }
+
     // Frame Skipping Guard: run MediaPipe only when not already detecting, interval elapsed, and video advanced
-    if (this.isDetecting || now - this.lastDetectMs < DETECT_INTERVAL_MS || video.currentTime === this.lastVideoTime) {
+    if (
+      this.isDetecting ||
+      this.isUpdatingOptions ||
+      now - this.lastDetectMs < DETECT_INTERVAL_MS ||
+      video.currentTime === this.lastVideoTime
+    ) {
       // Between MediaPipe frames, smoothly project cursor along current velocity for zero-lag feel
       for (const f of this.fingers) {
         f.prevNormX = f.normX;
@@ -189,12 +272,15 @@ export class HandTracker {
         this.procCanvas = document.createElement('canvas');
         this.procCanvas.width = PROC_W;
         this.procCanvas.height = PROC_H;
-        this.procCtx = this.procCanvas.getContext('2d', { alpha: false });
+        this.procCtx = this.procCanvas.getContext('2d', { alpha: false, willReadFrequently: true });
       }
 
       let inputSource: HTMLVideoElement | HTMLCanvasElement = video;
       if (this.procCanvas && this.procCtx) {
         this.procCtx.drawImage(video, 0, 0, PROC_W, PROC_H);
+        if (this.lowLightMode) {
+          this.enhanceLowLightFrame(this.procCtx);
+        }
         inputSource = this.procCanvas;
       }
 

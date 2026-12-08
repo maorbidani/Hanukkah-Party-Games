@@ -35,6 +35,8 @@ interface GameArenaProps {
   onRequestCamera: () => void;
   muted: boolean;
   onToggleMute: () => void;
+  lowLightMode: boolean;
+  onToggleLowLight: () => void;
   onExitToMenu: () => void;
   onGameEnd: (finalScores: PlayerScores) => void;
 }
@@ -98,6 +100,8 @@ export const GameArena: React.FC<GameArenaProps> = ({
   onRequestCamera,
   muted,
   onToggleMute,
+  lowLightMode,
+  onToggleLowLight,
   onExitToMenu,
   onGameEnd,
 }) => {
@@ -110,6 +114,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
   const [countdown, setCountdown] = useState<CountdownStep>(3);
 
   const motionRef = useRef<MotionDetector | null>(null);
+  const lowLightModeRef = useRef<boolean>(lowLightMode);
   const scoresRef = useRef<PlayerScores>(mode === 'duel' ? { left: 100, right: 100 } : { left: 0, right: 0 });
   const endedRef = useRef<boolean>(false);
   const gameplayActiveRef = useRef<boolean>(false);
@@ -123,6 +128,12 @@ export const GameArena: React.FC<GameArenaProps> = ({
     }
     motionRef.current.setSensitivity(sensitivity);
   }, [sensitivity]);
+
+  useEffect(() => {
+    lowLightModeRef.current = lowLightMode;
+    motionRef.current?.setLowLightMode(lowLightMode);
+    handTrackerRef.current.setLowLightMode(lowLightMode);
+  }, [lowLightMode, handTrackerRef]);
 
   const clearAllCountdownTimers = useCallback(() => {
     countdownTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -191,8 +202,10 @@ export const GameArena: React.FC<GameArenaProps> = ({
     motionRef.current = motion;
     motion.setSensitivity(sensitivity);
     motion.reset();
+    motion.setLowLightMode(lowLightModeRef.current);
 
     const handTracker = handTrackerRef.current;
+    handTracker.setLowLightMode(lowLightModeRef.current);
     handTracker.initialize();
 
     const initialScores: PlayerScores =
@@ -334,7 +347,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
       handTracker.drawTrailSparks(ctx);
       const cursorPoints = buildCursorList(
         handTracker.getFingers(),
-        motion.getPointerFallbackPositions(),
+        motion.getActiveFallbackPositions(),
         w,
         h
       );
@@ -375,6 +388,14 @@ export const GameArena: React.FC<GameArenaProps> = ({
       onPointerMove={(e) => handlePointerInput(e.clientX, e.clientY, 0.9, false)}
       onPointerDown={(e) => handlePointerInput(e.clientX, e.clientY, 1.0, true)}
     >
+      {/* Bright Screen Light Frame in Projector/Dark Mode to illuminate nearby hands softly */}
+      {lowLightMode && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-[15] border-[10px] sm:border-[14px] border-white/95 ring-4 ring-inset ring-amber-100/80"
+        />
+      )}
+
       {/* Thick, bright glowing gold vertical center divider separating Left and Right players */}
       <div
         aria-hidden="true"
@@ -508,6 +529,20 @@ export const GameArena: React.FC<GameArenaProps> = ({
             >
               <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               <span>תפריט ראשי</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleLowLight}
+              aria-pressed={lowLightMode}
+              title="הפעל או כבה מצב מקרן / חושך"
+              className={`flex items-center gap-1 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-lg border text-[10px] sm:text-xs font-extrabold transition-colors cursor-pointer whitespace-nowrap ${
+                lowLightMode
+                  ? 'bg-amber-100 text-slate-950 border-white shadow-[0_0_10px_rgba(255,255,255,0.6)]'
+                  : 'bg-[rgba(0,0,0,0.45)] hover:bg-slate-800/80 border-white/20 text-amber-100'
+              }`}
+            >
+              <span>מצב חושך 🌙</span>
             </button>
 
             <button

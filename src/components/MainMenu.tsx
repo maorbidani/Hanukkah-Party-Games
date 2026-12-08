@@ -23,6 +23,8 @@ interface MainMenuProps {
   onRequestCamera: () => void;
   muted: boolean;
   onToggleMute: () => void;
+  lowLightMode: boolean;
+  onToggleLowLight: () => void;
   isIntroSpeaking: boolean;
   onSkipIntroSpeech: () => void;
 }
@@ -155,6 +157,8 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   onRequestCamera,
   muted,
   onToggleMute,
+  lowLightMode,
+  onToggleLowLight,
   isIntroSpeaking,
   onSkipIntroSpeech,
 }) => {
@@ -250,6 +254,20 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 ))}
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={onToggleLowLight}
+              aria-pressed={lowLightMode}
+              title="הגברת בהירות אוטומטית + זיהוי תנועה בחושך לחדר עם מקרן"
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-extrabold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                lowLightMode
+                  ? 'bg-amber-100 text-slate-950 border-white shadow-[0_0_14px_rgba(255,255,255,0.6)]'
+                  : 'bg-slate-800/90 hover:bg-slate-700 border-white/15 text-amber-100'
+              }`}
+            >
+              <span>מצב מקרן / חושך 🌙</span>
+            </button>
 
             <button
               type="button"

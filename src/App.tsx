@@ -43,6 +43,13 @@ export default function App() {
   const [sensitivity, setSensitivity] = useState<SensitivityLevel>('medium');
   const [gameSpeed, setGameSpeed] = useState<GameSpeed>('medium');
   const [muted, setMuted] = useState<boolean>(false);
+  const [lowLightMode, setLowLightMode] = useState<boolean>(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage.getItem('hanukkah_low_light_mode') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [isSplashSpeaking, setIsSplashSpeaking] = useState<boolean>(false);
   const [isIntroSpeaking, setIsIntroSpeaking] = useState<boolean>(false);
   const [result, setResult] = useState<GameResult | null>(null);
@@ -139,6 +146,19 @@ export default function App() {
       }
     };
   }, [requestCamera]);
+
+  useEffect(() => {
+    handTrackerRef.current.setLowLightMode(lowLightMode);
+    try {
+      window.localStorage.setItem('hanukkah_low_light_mode', String(lowLightMode));
+    } catch {
+      // Ignore storage failures
+    }
+  }, [lowLightMode]);
+
+  const handleToggleLowLight = useCallback(() => {
+    setLowLightMode((prev) => !prev);
+  }, []);
 
   const handleToggleMute = useCallback(() => {
     const next = !muted;
@@ -379,6 +399,8 @@ export default function App() {
           onRequestCamera={requestCamera}
           muted={muted}
           onToggleMute={handleToggleMute}
+          lowLightMode={lowLightMode}
+          onToggleLowLight={handleToggleLowLight}
           isIntroSpeaking={isIntroSpeaking}
           onSkipIntroSpeech={handleSkipIntroSpeech}
         />
@@ -397,6 +419,8 @@ export default function App() {
           onRequestCamera={requestCamera}
           muted={muted}
           onToggleMute={handleToggleMute}
+          lowLightMode={lowLightMode}
+          onToggleLowLight={handleToggleLowLight}
           onExitToMenu={handleBackToMenu}
           onGameEnd={handleGameEnd}
         />
