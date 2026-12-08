@@ -36,13 +36,24 @@ export class MotionDetector {
   private handTrackingActive: boolean = false;
   private sensitivity: SensitivityLevel = 'medium';
   private lastPixelDiffMs: number = -1000;
-  private pixelDiffIntervalMs: number = 90;
+  private lastLoopMs: number = 0;
+  private pixelDiffIntervalMs: number = 75;
   private lowLightMode: boolean = false;
   private prevMeanLuma: number | null = null;
   private lastFingerSeenAt: Record<PlayerSide, number> = { left: 0, right: 0 };
   private lowLightCentroid: Record<
     PlayerSide,
-    { normX: number; normY: number; prevNormX: number; prevNormY: number; time: number } | null
+    {
+      normX: number;
+      normY: number;
+      prevNormX: number;
+      prevNormY: number;
+      rawX: number;
+      rawY: number;
+      vx: number;
+      vy: number;
+      time: number;
+    } | null
   > = { left: null, right: null };
 
   constructor() {
@@ -106,7 +117,7 @@ export class MotionDetector {
       }
     }
     const lastSeen = this.lastFingerSeenAt[side];
-    return lastSeen === 0 || now - lastSeen >= 350;
+    return lastSeen === 0 || now - lastSeen >= 75;
   }
 
   public reset(): void {
@@ -120,6 +131,7 @@ export class MotionDetector {
     this.lastFingerSeenAt = { left: 0, right: 0 };
     this.lowLightCentroid = { left: null, right: null };
     this.lastPixelDiffMs = -1000;
+    this.lastLoopMs = 0;
   }
 
   /**
@@ -222,7 +234,7 @@ export class MotionDetector {
 
     if (this.lowLightMode && this.isSideFallbackActive(side, now)) {
       const centroid = this.lowLightCentroid[side];
-      if (centroid && now - centroid.time < 350) {
+      if (centroid && now - centroid.time < 260) {
         return { normX: centroid.normX, normY: centroid.normY };
       }
     }
@@ -249,7 +261,7 @@ export class MotionDetector {
         if (res[side]) return;
         if (!this.isSideFallbackActive(side, now)) return;
         const centroid = this.lowLightCentroid[side];
-        if (centroid && now - centroid.time < 350) {
+        if (centroid && now - centroid.time < 260) {
           res[side] = { normX: centroid.normX, normY: centroid.normY };
         }
       });
@@ -308,7 +320,7 @@ export class MotionDetector {
       const centroid = this.lowLightCentroid[side];
       if (
         centroid &&
-        now - centroid.time < 350 &&
+        now - centroid.time < 260 &&
         this.segmentIntersectsEllipse(
           centroid.prevNormX,
           centroid.prevNormY,
@@ -329,10 +341,12 @@ export class MotionDetector {
 
   /**
    * Updates pointer buffers and runs pixel-diff fallback when MediaPipe is off
-   * OR in Projector/Dark Mode when fingers disappear for >= 350ms on a side.
+   * OR in Projector/Dark Mode (~18ms zero-lag sampling + velocity prediction + fresh-delta centroids).
    */
   public update(video: HTMLVideoElement | null, viewW: number = 16, viewH: number = 9): void {
     const now = performance.now();
+    const loopDt = this.lastLoopMs > 0 ? Math.min(0.05, Math.max(0.004, (now - this.lastLoopMs) / 1000)) : 0.016;
+    this.lastLoopMs = now;
 
     // Clear stale pointer segments & pending taps
     if (this.pointerSegments.length > 0) {
@@ -342,20 +356,30 @@ export class MotionDetector {
       this.pendingTaps = this.pendingTaps.filter((t) => !t.consumed && now - t.timestamp < 220);
     }
 
-    // Expire stale dark-mode centroids cleanly
+    // Expire stale dark-mode centroids cleanly and smoothly project between diff frames for zero stall
     (['left', 'right'] as PlayerSide[]).forEach((side) => {
       const c = this.lowLightCentroid[side];
-      if (c && now - c.time > 420) {
+      if (!c) return;
+      if (now - c.time > 280) {
         this.lowLightCentroid[side] = null;
+        return;
+      }
+      if (this.lowLightMode && Math.hypot(c.vx, c.vy) > 0.06) {
+        c.prevNormX = c.normX;
+        c.prevNormY = c.normY;
+        c.normX = Math.max(0.02, Math.min(0.98, c.normX + c.vx * loopDt * 0.9));
+        c.normY = Math.max(0.06, Math.min(0.96, c.normY + c.vy * loopDt * 0.9));
+        c.vx *= 0.92;
+        c.vy *= 0.92;
       }
     });
 
     const leftFallback = this.isSideFallbackActive('left', now);
     const rightFallback = this.isSideFallbackActive('right', now);
 
-    // CRITICAL: When MediaPipe Hand Tracking is active on both sides (or outside low-light fallback),
-    // never run pixel-diff fallback so background flicker cannot self-play.
-    if (!leftFallback && !rightFallback) {
+    // Outside low-light mode, if MediaPipe is active on both sides, clear everything immediately.
+    // Inside low-light mode, keep prevLuma warm at 30ms cadence so handover is instant (zero cold-start lag).
+    if (!leftFallback && !rightFallback && !this.lowLightMode) {
       this.motionGrid.fill(0);
       this.prevLuma = null;
       this.prevMeanLuma = null;
@@ -363,17 +387,25 @@ export class MotionDetector {
       return;
     }
 
+    const decayFactor = this.lowLightMode ? 0.16 : 0.42;
     for (let i = 0; i < this.motionGrid.length; i++) {
-      this.motionGrid[i] *= 0.42;
+      this.motionGrid[i] *= decayFactor;
     }
 
+    const effectiveInterval = this.lowLightMode
+      ? leftFallback || rightFallback
+        ? 18
+        : 32
+      : this.pixelDiffIntervalMs;
+
     if (
-      (this.prevLuma === null || now - this.lastPixelDiffMs >= this.pixelDiffIntervalMs) &&
+      (this.prevLuma === null || now - this.lastPixelDiffMs >= effectiveInterval) &&
       video &&
       video.readyState >= 2 &&
       video.videoWidth > 0 &&
       video.videoHeight > 0
     ) {
+      const prevDiffMs = this.lastPixelDiffMs;
       this.lastPixelDiffMs = now;
       const videoAspect = video.videoWidth / video.videoHeight;
       const viewAspect = viewW / Math.max(1, viewH);
@@ -413,7 +445,7 @@ export class MotionDetector {
 
       const currMean = lumaSum / totalPixels;
 
-      if (this.prevLuma) {
+      if (this.prevLuma && (leftFallback || rightFallback)) {
         // Subtract uniform whole-frame illumination jump caused by projector screen brightness changes
         const globalShift =
           this.lowLightMode && this.prevMeanLuma !== null ? currMean - this.prevMeanLuma : 0;
@@ -441,26 +473,27 @@ export class MotionDetector {
               rawDiff = 0;
             }
             const diff = rawDiff * gain;
+            let freshIntensity = 0;
             if (diff > threshold) {
-              const intensity = Math.min(1, (diff - threshold) / 34);
-              this.motionGrid[idx] = Math.max(this.motionGrid[idx], intensity);
+              freshIntensity = Math.min(1, (diff - threshold) / 34);
+              this.motionGrid[idx] = Math.max(this.motionGrid[idx], freshIntensity);
             }
 
-            if (this.lowLightMode && gy >= minCentroidY && this.motionGrid[idx] > 0.25) {
-              const val = this.motionGrid[idx];
+            // Compute dark-mode centroid strictly from CURRENT frame delta so trail ghosts never drag behind!
+            if (this.lowLightMode && gy >= minCentroidY && freshIntensity > 0.22) {
               const nx = (gx + 0.5) / GRID_W;
               const ny = (gy + 0.5) / GRID_H;
               if (gx < halfW) {
                 if (leftFallback) {
-                  leftSumX += nx * val;
-                  leftSumY += ny * val;
-                  leftWeight += val;
+                  leftSumX += nx * freshIntensity;
+                  leftSumY += ny * freshIntensity;
+                  leftWeight += freshIntensity;
                   leftActive++;
                 }
               } else if (rightFallback) {
-                rightSumX += nx * val;
-                rightSumY += ny * val;
-                rightWeight += val;
+                rightSumX += nx * freshIntensity;
+                rightSumY += ny * freshIntensity;
+                rightWeight += freshIntensity;
                 rightActive++;
               }
             }
@@ -468,39 +501,56 @@ export class MotionDetector {
         }
 
         if (this.lowLightMode) {
-          if (leftFallback && leftActive >= 4 && leftWeight > 0) {
-            const rawX = leftSumX / leftWeight;
-            const rawY = leftSumY / leftWeight;
-            const prev = this.lowLightCentroid.left;
-            const smoothX = prev && now - prev.time < 300 ? prev.normX * 0.42 + rawX * 0.58 : rawX;
-            const smoothY = prev && now - prev.time < 300 ? prev.normY * 0.42 + rawY * 0.58 : rawY;
-            this.lowLightCentroid.left = {
-              normX: smoothX,
-              normY: smoothY,
-              prevNormX: prev ? prev.normX : smoothX,
-              prevNormY: prev ? prev.normY : smoothY,
-              time: now,
-            };
-          } else if (!leftFallback) {
-            this.lowLightCentroid.left = null;
-          }
+          const updateSideCentroid = (
+            side: PlayerSide,
+            fallbackOn: boolean,
+            activeCount: number,
+            sumX: number,
+            sumY: number,
+            weight: number
+          ) => {
+            if (!fallbackOn) {
+              this.lowLightCentroid[side] = null;
+              return;
+            }
+            if (activeCount < 4 || weight <= 0) return;
 
-          if (rightFallback && rightActive >= 4 && rightWeight > 0) {
-            const rawX = rightSumX / rightWeight;
-            const rawY = rightSumY / rightWeight;
-            const prev = this.lowLightCentroid.right;
-            const smoothX = prev && now - prev.time < 300 ? prev.normX * 0.42 + rawX * 0.58 : rawX;
-            const smoothY = prev && now - prev.time < 300 ? prev.normY * 0.42 + rawY * 0.58 : rawY;
-            this.lowLightCentroid.right = {
-              normX: smoothX,
-              normY: smoothY,
-              prevNormX: prev ? prev.normX : smoothX,
-              prevNormY: prev ? prev.normY : smoothY,
+            const rawX = sumX / weight;
+            const rawY = sumY / weight;
+            const prev = this.lowLightCentroid[side];
+            const validPrev = prev && now - prev.time < 240 ? prev : null;
+            const dtDiff = validPrev && prevDiffMs > 0 ? Math.max(0.016, (now - validPrev.time) / 1000) : 0.032;
+
+            const vx = validPrev ? (rawX - validPrev.rawX) / dtDiff : 0;
+            const vy = validPrev ? (rawY - validPrev.rawY) / dtDiff : 0;
+
+            // Minimal responsive filtering when slow; immediate snap when moving fast + velocity lead prediction
+            const moveDist = validPrev ? Math.hypot(rawX - validPrev.rawX, rawY - validPrev.rawY) : 1;
+            const blendNew = moveDist > 0.035 ? 1.0 : 0.88;
+            const filteredX = validPrev ? validPrev.rawX * (1 - blendNew) + rawX * blendNew : rawX;
+            const filteredY = validPrev ? validPrev.rawY * (1 - blendNew) + rawY * blendNew : rawY;
+
+            const leadSec = 0.065;
+            const predDx = Math.max(-0.095, Math.min(0.095, vx * leadSec));
+            const predDy = Math.max(-0.095, Math.min(0.095, vy * leadSec));
+            const targetX = Math.max(0.02, Math.min(0.98, filteredX + predDx));
+            const targetY = Math.max(0.06, Math.min(0.96, filteredY + predDy));
+
+            this.lowLightCentroid[side] = {
+              normX: targetX,
+              normY: targetY,
+              prevNormX: validPrev ? validPrev.normX : targetX,
+              prevNormY: validPrev ? validPrev.normY : targetY,
+              rawX: filteredX,
+              rawY: filteredY,
+              vx,
+              vy,
               time: now,
             };
-          } else if (!rightFallback) {
-            this.lowLightCentroid.right = null;
-          }
+          };
+
+          updateSideCentroid('left', leftFallback, leftActive, leftSumX, leftSumY, leftWeight);
+          updateSideCentroid('right', rightFallback, rightActive, rightSumX, rightSumY, rightWeight);
         }
       }
 

@@ -74,10 +74,10 @@ export const BRIEFING_SCRIPTS: Record<
     gradient: 'from-indigo-600/95 via-blue-700/95 to-amber-600/95',
   },
   duel: {
-    title: 'דו-קרב פצצות ורימונים! 💣',
+    title: 'ראש בראש — קרב רובים! 🔫',
     speech:
-      'קרב רימונים ופצצות! תפסו ביד רימון או פצצה בצד שלכם, משכו אחורה לתנופה וזרקו קדימה לעבר היריב כדי להוריד לו חיים עד אפס אחוזים! מוכנים?',
-    display: 'תפסו ביד רימון או פצצה, משכו אחורה לתנופה וזרקו קדימה ליריב עד 0%!',
+      'קרב יריות ראש בראש! קחו את הרובה וכוונו מול היריב כדי לירות אוטומטית עד אפס אחוזים! יש שמונה כדורים במחסנית — הורידו את היד לתחתית המסך לטעינה מהירה, ואספו לב, אש כפולה ומגן! מוכנים?',
+    display: 'קחו רובה וכוונו מול היריב! 8 כדורים (הורידו יד למטה לטעינה) + בונוסים ❤️ ⚡ 🛡️!',
     gradient: 'from-rose-600/95 via-red-700/95 to-amber-600/95',
   },
   hanukkahhunt: {
@@ -713,9 +713,10 @@ export const GameBriefingTutorial: React.FC<GameBriefingTutorialProps> = ({
         drawVirtualHand(ctx, hx, hy, 'rgba(56, 189, 248, 0.85)');
       } else if (mode === 'duel') {
         const cycle = t % 3.2;
-        const hitsCount = Math.floor(t / 3.2) % 6;
-        const rightHp = Math.max(0, 100 - hitsCount * 4 - (cycle > 2.45 ? 4 : 0));
-        const leftHp = Math.max(0, 100 - Math.floor(hitsCount / 2) * 4);
+        const shotsFired = cycle > 1.25 ? Math.min(3, Math.floor((cycle - 1.25) / 0.45) + 1) : 0;
+        const hitsCount = Math.floor(t / 3.2) * 3 + shotsFired;
+        const rightHp = Math.max(0, 100 - (hitsCount % 20) * 5);
+        const leftHp = 100;
 
         // Center split divider
         ctx.strokeStyle = 'rgba(251, 191, 36, 0.8)';
@@ -748,96 +749,98 @@ export const GameBriefingTutorial: React.FC<GameBriefingTutorialProps> = ({
         drawHpBar(28, leftHp, 'שמאל');
         drawHpBar(267, rightHp, 'ימין');
 
-        // Waiting bomb on right side
-        ctx.fillStyle = '#1E293B';
-        ctx.strokeStyle = '#FB923C';
-        ctx.lineWidth = 2.5;
+        // Right target silhouette
+        const oppX = 365;
+        const oppY = 108;
+        const locked = cycle >= 1.15;
+        ctx.strokeStyle = locked ? '#EF4444' : 'rgba(250, 204, 21, 0.65)';
+        ctx.lineWidth = locked ? 3.5 : 2;
         ctx.beginPath();
-        ctx.arc(365, 134, 17, 0, Math.PI * 2);
+        ctx.arc(oppX, oppY, 22, 0, Math.PI * 2);
+        ctx.stroke();
+        drawVirtualHand(ctx, oppX, oppY, 'rgba(251, 191, 36, 0.85)');
+
+        // Left hand grabs rifle (0..0.6s) -> moves up to line up opposite right opponent (0.6..1.15s) -> auto fires bullets (1.15..3.2s)
+        let gx = 98;
+        let gy = 148;
+        if (cycle < 0.6) {
+          const hx = 140 - (cycle / 0.6) * 42;
+          const hy = 158 - (cycle / 0.6) * 10;
+          drawVirtualHand(ctx, hx, hy, 'rgba(56, 189, 248, 0.9)');
+        } else if (cycle < 1.15) {
+          const p = (cycle - 0.6) / 0.55;
+          gx = 98 + p * 18;
+          gy = 148 - p * 40;
+          drawVirtualHand(ctx, gx, gy + 8, 'rgba(56, 189, 248, 0.9)');
+        } else {
+          gx = 116;
+          gy = oppY;
+          drawVirtualHand(ctx, gx, gy + 8, 'rgba(74, 222, 128, 0.95)');
+        }
+
+        // Laser sight when lined up opposite opponent
+        if (locked) {
+          ctx.strokeStyle = 'rgba(239, 68, 68, 0.85)';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(gx + 34, gy - 4);
+          ctx.lineTo(oppX, gy - 4);
+          ctx.stroke();
+
+          // Flying bullet tracer
+          const shotPhase = ((cycle - 1.15) % 0.45) / 0.45;
+          const bx = gx + 36 + shotPhase * (oppX - gx - 36);
+          ctx.strokeStyle = '#38BDF8';
+          ctx.lineWidth = 5;
+          ctx.beginPath();
+          ctx.moveTo(bx - 16, gy - 4);
+          ctx.lineTo(bx, gy - 4);
+          ctx.stroke();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(bx, gy - 4, 4, 0, Math.PI * 2);
+          ctx.fill();
+
+          if (shotPhase > 0.78) {
+            ctx.font = '800 20px Fredoka, sans-serif';
+            ctx.fillStyle = '#FB7185';
+            ctx.textAlign = 'center';
+            ctx.fillText('-5% 💥', oppX, oppY - 30);
+          }
+        }
+
+        // Ammo counter + tactical bonus orbs preview
+        const ammoLeft = Math.max(0, 8 - shotsFired * 2);
+        ctx.font = '700 11px Fredoka, sans-serif';
+        ctx.fillStyle = '#FDE047';
+        ctx.textAlign = 'left';
+        ctx.fillText(`מחסנית: ${ammoLeft}/8`, 30, 66);
+
+        // Reload strip hint at bottom left
+        ctx.fillStyle = 'rgba(249, 115, 22, 0.25)';
+        ctx.fillRect(14, 174, 202, 18);
+        ctx.font = '700 10px Fredoka, sans-serif';
+        ctx.fillStyle = '#FED7AA';
+        ctx.textAlign = 'center';
+        ctx.fillText('🔄 הורידו יד למטה לטעינה', 115, 187);
+
+        // Tactical power-up badge preview on left half
+        ctx.font = '14px "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+        ctx.fillText('❤️   ⚡   🛡️', 160, 65);
+
+        // Simple rifle body on left player's hand
+        ctx.save();
+        ctx.translate(gx, gy);
+        ctx.fillStyle = '#1E293B';
+        ctx.strokeStyle = '#38BDF8';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(-24, -10, 42, 13, 3);
         ctx.fill();
         ctx.stroke();
-
-        // Left hand grabs grenade (0..0.6s) -> pulls back for wind-up (0.6..1.35s) -> throws forward (1.35..1.75s) -> arcs across divider -> explodes!
-        const grabEnd = 0.55;
-        const pullEnd = 1.3;
-        const throwEnd = 1.65;
-        const impactTime = 2.65;
-        let hx = 135;
-        const hy = 132;
-        if (cycle < grabEnd) {
-          hx = 165 - (cycle / grabEnd) * 30;
-        } else if (cycle < pullEnd) {
-          const pp = (cycle - grabEnd) / (pullEnd - grabEnd);
-          hx = 135 - pp * 70; // pull back left
-        } else if (cycle < throwEnd) {
-          const tp = (cycle - pullEnd) / (throwEnd - pullEnd);
-          hx = 65 + tp * 105; // snap forward right
-        } else {
-          hx = 170;
-        }
-
-        const isCharged = cycle >= pullEnd && cycle < throwEnd;
-        drawVirtualHand(ctx, hx, hy, isCharged ? 'rgba(74, 222, 128, 0.95)' : 'rgba(56, 189, 248, 0.9)');
-
-        if (cycle < grabEnd) {
-          ctx.strokeStyle = '#38BDF8';
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.arc(135, 132, 23, 0, Math.PI * 2);
-          ctx.stroke();
-
-          ctx.fillStyle = '#4D7C0F';
-          ctx.strokeStyle = '#BEF264';
-          ctx.beginPath();
-          ctx.ellipse(135, 134, 13, 16, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-        } else if (cycle < throwEnd) {
-          // Held grenade following hand pullback -> forward snap
-          ctx.strokeStyle = isCharged ? '#4ADE80' : '#FACC15';
-          ctx.lineWidth = 3.5;
-          ctx.beginPath();
-          ctx.arc(hx, hy - 8, 22, 0, Math.PI * 2);
-          ctx.stroke();
-
-          ctx.fillStyle = '#4D7C0F';
-          ctx.strokeStyle = '#BEF264';
-          ctx.beginPath();
-          ctx.ellipse(hx, hy - 8, 13, 16, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-        } else if (cycle < impactTime) {
-          const p = (cycle - throwEnd) / (impactTime - throwEnd);
-          const gx = 170 + p * 180;
-          const gy = 124 - Math.sin(p * Math.PI) * 52;
-          ctx.save();
-          ctx.translate(gx, gy);
-          ctx.rotate(p * 8);
-          ctx.fillStyle = '#4D7C0F';
-          ctx.strokeStyle = '#BEF264';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.ellipse(0, 0, 14, 17, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-          ctx.restore();
-        } else {
-          const ep = (cycle - impactTime) / (3.2 - impactTime);
-          for (let i = 0; i < 12; i++) {
-            const a = (i / 12) * Math.PI * 2;
-            ctx.fillStyle = i % 2 === 0 ? '#F97316' : '#FACC15';
-            ctx.globalAlpha = Math.max(0, 1 - ep);
-            ctx.beginPath();
-            ctx.arc(350 + Math.cos(a) * ep * 42, 130 + Math.sin(a) * ep * 36, 4.5, 0, Math.PI * 2);
-            ctx.fill();
-          }
-          ctx.globalAlpha = Math.max(0, 1 - ep * 0.7);
-          ctx.font = '800 22px Fredoka, sans-serif';
-          ctx.fillStyle = '#FB7185';
-          ctx.textAlign = 'center';
-          ctx.fillText('-4% 💥', 350, 92 - ep * 16);
-          ctx.globalAlpha = 1;
-        }
+        ctx.fillStyle = '#94A3B8';
+        ctx.fillRect(18, -7, 18, 6);
+        ctx.restore();
       } else if (mode === 'hanukkahhunt') {
         const items = [
           { emoji: '🍎', x: 130, y: 58, isH: false },

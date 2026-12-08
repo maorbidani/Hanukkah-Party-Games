@@ -59,7 +59,7 @@ const GAME_TITLES: Record<GameMode, string> = {
   sugarwar: '❄️ מלחמת אבקת סוכר',
   simon: '💡 זיכרון אורות',
   sword: '⚔️ חרב המכבים',
-  duel: '💣 דו-קרב פצצות ורימונים',
+  duel: '🔫 דו-קרב רובים',
   hanukkahhunt: '🔍 ציד חפצי החנוכה',
 };
 
@@ -353,7 +353,7 @@ export const GameArena: React.FC<GameArenaProps> = ({
       );
       drawGameCursors(ctx, cursorPoints, w, h, mode, gameplayActiveRef.current, now, {
         eatFlash: mode === 'sufganiyot' ? sufganiyot.getEatFlashState() : undefined,
-        duelHeld: mode === 'duel' ? duel.getHeldState() : undefined,
+        duelEquipped: mode === 'duel' ? duel.getEquippedState() : undefined,
         hanukkiahHolding: mode === 'hanukkiah' ? hanukkiah.getHoldingShamashState() : undefined,
       });
 

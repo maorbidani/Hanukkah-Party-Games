@@ -2,39 +2,58 @@ import { soundEngine } from '../audio/soundEngine';
 import { PlayerScores, PlayerSide } from '../types/game';
 import { MotionDetector } from '../vision/motionDetector';
 
-type ProjectileKind = 'grenade' | 'bomb';
+type PowerUpKind = 'medkit' | 'rapid' | 'shield';
 
-interface ProjectileItem {
-  id: number;
-  ownerSide: PlayerSide;
-  targetSide: PlayerSide;
-  kind: ProjectileKind;
-  damage: number;
-  state: 'waiting' | 'held' | 'flying';
+interface PlayerRifle {
+  side: PlayerSide;
+  state: 'pickup' | 'equipped';
   x: number; // normalized 0..1
   y: number; // normalized 0..1
-  startX: number;
-  startY: number;
-  targetX: number;
-  targetY: number;
-  progress: number; // 0..1 while flying
-  flightSpeed: number;
-  radius: number; // normalized to canvas width
-  rotation: number;
-  rotSpeed: number;
+  pickupX: number;
+  pickupY: number;
   bobPhase: number;
-  spawnGrace: number; // seconds before newly spawned item can trigger
-  mustExitHandFirst: boolean;
-  // Grab -> wind-up pullback -> forward throw state
-  grabX: number;
-  peakFrontX: number;
-  peakBackX: number;
-  windUpCharged: boolean;
-  pullProgress: number; // 0..1
+  ammo: number;
+  maxAmmo: number;
+  reloadingTimer: number;
+  fireTimer: number;
+  muzzleFlash: number; // 0..1
+  recoil: number; // 0..1
+  lockedOn: boolean;
   lostHandTimer: number;
+  rapidTimer: number;
+  shieldTimer: number;
 }
 
-interface ExplosionParticle {
+interface PowerUpItem {
+  id: number;
+  side: PlayerSide;
+  kind: PowerUpKind;
+  x: number;
+  y: number;
+  ttl: number;
+  bobPhase: number;
+}
+
+interface OpponentTarget {
+  x: number;
+  y: number;
+  hasLiveHand: boolean;
+  absentTimer: number;
+  patrolPhase: number;
+}
+
+interface BulletTracer {
+  ownerSide: PlayerSide;
+  targetSide: PlayerSide;
+  x: number;
+  y: number;
+  prevX: number;
+  vx: number;
+  damage: number;
+  isRapid: boolean;
+}
+
+interface ImpactParticle {
   x: number;
   y: number;
   vx: number;
@@ -45,16 +64,7 @@ interface ExplosionParticle {
   decay: number;
 }
 
-interface ShockwaveRing {
-  x: number;
-  y: number;
-  radius: number;
-  maxRadius: number;
-  color: string;
-  alpha: number;
-}
-
-interface FloatingDamage {
+interface FloatingText {
   x: number;
   y: number;
   text: string;
@@ -63,179 +73,213 @@ interface FloatingDamage {
   vy: number;
 }
 
-const REQUIRED_PULLBACK = 0.055; // pull back 5.5% of screen width toward own edge to charge wind-up
-const REQUIRED_FORWARD_FAST = 0.042; // snappy forward snap distance when speed >= 0.25/s
-const REQUIRED_FORWARD_STEADY = 0.078; // steady forward push distance guaranteed to release throw
+const MAX_AMMO = 8;
+const RELOAD_ZONE_Y = 0.75; // dip hand below 75% screen height to reload magazine
+const RELOAD_DURATION = 0.28; // quick 0.28s reload
+const AIM_Y_TOLERANCE = 0.115; // lined up opposite opponent (~11.5% vertical band)
+const FIRE_INTERVAL = 0.26;
+const RAPID_FIRE_INTERVAL = 0.14;
+const BULLET_DAMAGE = 5;
+const BULLET_SPEED = 3.9;
+const MEDKIT_HEAL = 15;
+const RAPID_DURATION = 4.5;
+const SHIELD_DURATION = 2.6;
 
 export class DuelGame {
-  private items: ProjectileItem[] = [];
-  private particles: ExplosionParticle[] = [];
-  private rings: ShockwaveRing[] = [];
-  private popups: FloatingDamage[] = [];
+  private rifles!: Record<PlayerSide, PlayerRifle>;
+  private targets!: Record<PlayerSide, OpponentTarget>;
+  private powerUps: PowerUpItem[] = [];
+  private bullets: BulletTracer[] = [];
+  private particles: ImpactParticle[] = [];
+  private popups: FloatingText[] = [];
 
-  private nextId = 1;
-  private spawnCooldown: Record<PlayerSide, number> = { left: 0, right: 0 };
-  private throwCooldown: Record<PlayerSide, number> = { left: 0, right: 0 };
+  private nextPowerUpId = 1;
+  private powerUpTimers: Record<PlayerSide, number> = { left: 3.5, right: 4.5 };
   private shakeTimer: Record<PlayerSide, number> = { left: 0, right: 0 };
   private hitFlash: Record<PlayerSide, number> = { left: 0, right: 0 };
-  private lastHandState: Record<PlayerSide, { x: number; vx: number } | null> = {
-    left: null,
-    right: null,
-  };
+  private shieldFlash: Record<PlayerSide, number> = { left: 0, right: 0 };
   private koTriggered = false;
 
+  constructor() {
+    this.reset();
+  }
+
   public reset(): void {
-    this.items = [];
+    this.rifles = {
+      left: {
+        side: 'left',
+        state: 'pickup',
+        x: 0.22,
+        y: 0.54,
+        pickupX: 0.22,
+        pickupY: 0.54,
+        bobPhase: 0,
+        ammo: MAX_AMMO,
+        maxAmmo: MAX_AMMO,
+        reloadingTimer: 0,
+        fireTimer: 0,
+        muzzleFlash: 0,
+        recoil: 0,
+        lockedOn: false,
+        lostHandTimer: 0,
+        rapidTimer: 0,
+        shieldTimer: 0,
+      },
+      right: {
+        side: 'right',
+        state: 'pickup',
+        x: 0.78,
+        y: 0.54,
+        pickupX: 0.78,
+        pickupY: 0.54,
+        bobPhase: Math.PI,
+        ammo: MAX_AMMO,
+        maxAmmo: MAX_AMMO,
+        reloadingTimer: 0,
+        fireTimer: 0,
+        muzzleFlash: 0,
+        recoil: 0,
+        lockedOn: false,
+        lostHandTimer: 0,
+        rapidTimer: 0,
+        shieldTimer: 0,
+      },
+    };
+
+    this.targets = {
+      left: { x: 0.24, y: 0.54, hasLiveHand: false, absentTimer: 0, patrolPhase: 0.4 },
+      right: { x: 0.76, y: 0.54, hasLiveHand: false, absentTimer: 0, patrolPhase: 2.2 },
+    };
+
+    this.powerUps = [];
+    this.bullets = [];
     this.particles = [];
-    this.rings = [];
     this.popups = [];
-    this.nextId = 1;
-    this.spawnCooldown = { left: 0.1, right: 0.1 };
-    this.throwCooldown = { left: 0, right: 0 };
+    this.nextPowerUpId = 1;
+    this.powerUpTimers = { left: 3.4, right: 4.2 };
     this.shakeTimer = { left: 0, right: 0 };
     this.hitFlash = { left: 0, right: 0 };
-    this.lastHandState = { left: null, right: null };
+    this.shieldFlash = { left: 0, right: 0 };
     this.koTriggered = false;
-
-    // Seed 2 ready projectiles on each half immediately so players can grab & throw right away
-    this.spawnProjectile('left', null);
-    this.spawnProjectile('left', null);
-    this.spawnProjectile('right', null);
-    this.spawnProjectile('right', null);
   }
 
   public isKnockout(): boolean {
     return this.koTriggered;
   }
 
-  public getHeldState(): Partial<Record<PlayerSide, { charged: boolean; progress: number }>> {
-    const res: Partial<Record<PlayerSide, { charged: boolean; progress: number }>> = {};
-    for (const item of this.items) {
-      if (item.state === 'held') {
-        res[item.ownerSide] = {
-          charged: item.windUpCharged,
-          progress: item.pullProgress,
-        };
+  public getEquippedState(): Partial<Record<PlayerSide, { lockedOn: boolean }>> {
+    const res: Partial<Record<PlayerSide, { lockedOn: boolean }>> = {};
+    (['left', 'right'] as PlayerSide[]).forEach((side) => {
+      if (this.rifles[side].state === 'equipped') {
+        res[side] = { lockedOn: this.rifles[side].lockedOn };
       }
-    }
+    });
     return res;
   }
 
-  private spawnProjectile(side: PlayerSide, handPos: { normX: number; normY: number } | null): void {
-    const isHeavyBomb = Math.random() < 0.25;
-    const kind: ProjectileKind = isHeavyBomb ? 'bomb' : 'grenade';
-    const damage = isHeavyBomb ? 6 : 4; // Paced damage (25 grenades or ~17 bombs for KO)
-    const targetSide: PlayerSide = side === 'left' ? 'right' : 'left';
+  public getPowerUps(): ReadonlyArray<{ id: number; side: PlayerSide; kind: PowerUpKind; x: number; y: number }> {
+    return this.powerUps;
+  }
 
-    let chosenX = side === 'left' ? 0.30 : 0.70;
-    let chosenY = 0.5;
+  public getPlayerStatus(side: PlayerSide): {
+    equipped: boolean;
+    ammo: number;
+    maxAmmo: number;
+    reloading: boolean;
+    rapidActive: boolean;
+    shieldActive: boolean;
+    lockedOn: boolean;
+  } {
+    const r = this.rifles[side];
+    return {
+      equipped: r.state === 'equipped',
+      ammo: r.ammo,
+      maxAmmo: r.maxAmmo,
+      reloading: r.reloadingTimer > 0,
+      rapidActive: r.rapidTimer > 0,
+      shieldActive: r.shieldTimer > 0,
+      lockedOn: r.lockedOn,
+    };
+  }
 
-    // Spawn comfortably inward from outer edges so there is ample room behind to pull back for wind-up
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const candX = side === 'left' ? 0.20 + Math.random() * 0.21 : 0.59 + Math.random() * 0.21;
-      const candY = 0.28 + Math.random() * 0.46;
+  private spawnPowerUp(side: PlayerSide, handPos: { normX: number; normY: number } | null): void {
+    const kinds: PowerUpKind[] = ['medkit', 'rapid', 'shield'];
+    const kind = kinds[Math.floor(Math.random() * kinds.length)];
 
-      const farFromHand =
-        !handPos || Math.hypot(candX - handPos.normX, candY - handPos.normY) >= 0.14;
-      const farFromOthers = this.items
-        .filter((it) => it.ownerSide === side && it.state !== 'flying')
-        .every((it) => Math.hypot(candX - it.x, candY - it.y) >= 0.13);
-
-      chosenX = candX;
-      chosenY = candY;
-      if (farFromHand && farFromOthers) {
+    let x = side === 'left' ? 0.24 : 0.76;
+    let y = 0.42;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const candX = side === 'left' ? 0.13 + Math.random() * 0.24 : 0.63 + Math.random() * 0.24;
+      const candY = 0.24 + Math.random() * 0.42;
+      if (!handPos || Math.hypot(candX - handPos.normX, candY - handPos.normY) >= 0.14) {
+        x = candX;
+        y = candY;
         break;
       }
     }
 
-    this.items.push({
-      id: this.nextId++,
-      ownerSide: side,
-      targetSide,
+    this.powerUps.push({
+      id: this.nextPowerUpId++,
+      side,
       kind,
-      damage,
-      state: 'waiting',
-      x: chosenX,
-      y: chosenY,
-      startX: chosenX,
-      startY: chosenY,
-      targetX: chosenX,
-      targetY: chosenY,
-      progress: 0,
-      flightSpeed: isHeavyBomb ? 1.55 : 1.8,
-      radius: isHeavyBomb ? 0.044 : 0.04,
-      rotation: (Math.random() - 0.5) * 0.3,
-      rotSpeed: (Math.random() - 0.5) * 1.5,
+      x,
+      y,
+      ttl: 7.5,
       bobPhase: Math.random() * Math.PI * 2,
-      spawnGrace: 0.2,
-      mustExitHandFirst:
-        handPos !== null && Math.hypot(chosenX - handPos.normX, chosenY - handPos.normY) < 0.13,
-      grabX: chosenX,
-      peakFrontX: chosenX,
-      peakBackX: chosenX,
-      windUpCharged: false,
-      pullProgress: 0,
-      lostHandTimer: 0,
     });
   }
 
-  private launchProjectile(item: ProjectileItem): void {
-    item.state = 'flying';
-    item.progress = 0;
-    item.startX = item.x;
-    item.startY = item.y;
-    item.targetX =
-      item.targetSide === 'left'
-        ? 0.12 + Math.random() * 0.28
-        : 0.60 + Math.random() * 0.28;
-    item.targetY = 0.28 + Math.random() * 0.46;
-    item.rotSpeed = item.ownerSide === 'left' ? 9.0 : -9.0;
+  private spawnShotEffects(
+    barrelX: number,
+    barrelY: number,
+    dir: number,
+    isRapid: boolean,
+    width: number,
+    height: number
+  ): void {
+    const bx = barrelX * width;
+    const by = barrelY * height;
 
-    soundEngine.playSugarThrow();
+    for (let i = 0; i < 6; i++) {
+      if (this.particles.length >= 160) break;
+      const isShell = i === 0;
+      this.particles.push({
+        x: bx - dir * (isShell ? 24 : 0),
+        y: by,
+        vx: isShell ? -dir * (45 + Math.random() * 55) : dir * (160 + Math.random() * 190),
+        vy: isShell ? -95 - Math.random() * 50 : (Math.random() - 0.5) * 90,
+        size: isShell ? 4.5 : 3 + Math.random() * 3.5,
+        color: isShell ? '#F59E0B' : isRapid ? '#38BDF8' : i % 2 === 0 ? '#FEF08A' : '#FB923C',
+        alpha: 1,
+        decay: isShell ? 1.8 : 4.2,
+      });
+    }
   }
 
-  private spawnExplosion(xPx: number, yPx: number, damage: number, kind: ProjectileKind): void {
-    const ringColor = kind === 'bomb' ? '#F97316' : '#FACC15';
-    this.rings.push({
-      x: xPx,
-      y: yPx,
-      radius: 14,
-      maxRadius: kind === 'bomb' ? 115 : 88,
-      color: ringColor,
-      alpha: 0.95,
-    });
-
-    const count = kind === 'bomb' ? 28 : 20;
-    for (let i = 0; i < count; i++) {
-      const a = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.28;
-      const sp = 110 + Math.random() * (kind === 'bomb' ? 290 : 220);
-      const color =
-        i % 4 === 0
-          ? '#FEF08A'
-          : i % 4 === 1
-          ? '#F97316'
-          : i % 4 === 2
-          ? '#EF4444'
-          : '#475569';
+  private spawnBurst(xPx: number, yPx: number, text: string, color: string, particleColor: string): void {
+    for (let i = 0; i < 16; i++) {
+      if (this.particles.length >= 160) break;
+      const a = (i / 16) * Math.PI * 2 + (Math.random() - 0.5) * 0.25;
+      const sp = 90 + Math.random() * 200;
       this.particles.push({
         x: xPx,
         y: yPx,
         vx: Math.cos(a) * sp,
-        vy: Math.sin(a) * sp - 25,
-        size: 4 + Math.random() * 7,
-        color,
+        vy: Math.sin(a) * sp,
+        size: 3.5 + Math.random() * 4.5,
+        color: i % 3 === 0 ? '#FFFFFF' : particleColor,
         alpha: 1,
-        decay: 1.5 + Math.random() * 0.7,
+        decay: 2.2 + Math.random() * 0.6,
       });
     }
 
     this.popups.push({
       x: xPx,
-      y: yPx - 22,
-      text: `-${damage}% 💥`,
-      color: '#FB7185',
+      y: yPx - 20,
+      text,
+      color,
       alpha: 1,
-      vy: -85,
+      vy: -76,
     });
   }
 
@@ -248,229 +292,313 @@ export class DuelGame {
   ): boolean {
     let hpChanged = false;
     const aspect = width / Math.max(1, height);
+
     const liveHands: Record<PlayerSide, { normX: number; normY: number } | null> = {
       left: motion.getPrimaryHandPos('left'),
       right: motion.getPrimaryHandPos('right'),
     };
-    const handVx: Record<PlayerSide, number> = { left: 0, right: 0 };
 
+    // 1. Update target positions & spawn tactical power-ups per side
     (['left', 'right'] as PlayerSide[]).forEach((side) => {
       this.shakeTimer[side] = Math.max(0, this.shakeTimer[side] - dt);
-      this.hitFlash[side] = Math.max(0, this.hitFlash[side] - dt * 3.0);
-      this.throwCooldown[side] = Math.max(0, this.throwCooldown[side] - dt);
+      this.hitFlash[side] = Math.max(0, this.hitFlash[side] - dt * 3.2);
+      this.shieldFlash[side] = Math.max(0, this.shieldFlash[side] - dt * 3.5);
 
       const pos = liveHands[side];
-      const prev = this.lastHandState[side];
+      const tgt = this.targets[side];
       if (pos) {
-        const vx = prev ? (pos.normX - prev.x) / Math.max(0.01, dt) : 0;
-        handVx[side] = vx;
-        this.lastHandState[side] = { x: pos.normX, vx };
+        tgt.hasLiveHand = true;
+        tgt.absentTimer = 0;
+        tgt.x =
+          side === 'left'
+            ? Math.max(0.08, Math.min(0.43, pos.normX))
+            : Math.max(0.57, Math.min(0.92, pos.normX));
+        tgt.y = Math.max(0.18, Math.min(0.86, pos.normY));
       } else {
-        this.lastHandState[side] = null;
+        tgt.hasLiveHand = false;
+        tgt.absentTimer += dt;
+        if (tgt.absentTimer > 0.7) {
+          tgt.patrolPhase += dt * 1.45;
+          tgt.x = side === 'left' ? 0.24 : 0.76;
+          tgt.y = 0.52 + Math.sin(tgt.patrolPhase) * 0.22;
+        }
       }
 
-      if (this.koTriggered) return;
-
-      const ownedReadyCount = this.items.filter(
-        (it) => it.ownerSide === side && it.state !== 'flying'
-      ).length;
-
-      if (ownedReadyCount < 3) {
-        this.spawnCooldown[side] -= dt;
-        if (this.spawnCooldown[side] <= 0) {
-          this.spawnProjectile(side, pos);
-          this.spawnCooldown[side] = 0.75;
+      if (!this.koTriggered) {
+        const hasPowerUpOnSide = this.powerUps.some((p) => p.side === side);
+        if (!hasPowerUpOnSide) {
+          this.powerUpTimers[side] -= dt;
+          if (this.powerUpTimers[side] <= 0) {
+            this.spawnPowerUp(side, pos);
+            this.powerUpTimers[side] = 5.5 + Math.random() * 2.2;
+          }
         }
       }
     });
 
-    const activeItems: ProjectileItem[] = [];
+    // 2. Power-up pickup checks
+    const remainingPowerUps: PowerUpItem[] = [];
+    for (const pu of this.powerUps) {
+      pu.ttl -= dt;
+      pu.bobPhase += dt * 4.2;
+      if (pu.ttl <= 0) continue;
 
-    for (const item of this.items) {
-      if (item.state === 'waiting') {
-        item.bobPhase += dt * 3.4;
-        item.spawnGrace = Math.max(0, item.spawnGrace - dt);
-        const drawY = item.y + Math.sin(item.bobPhase) * 0.012;
-        const rx = item.radius * 1.7;
-        const ry = item.radius * aspect * 1.7;
-        const handPos = liveHands[item.ownerSide];
+      const drawY = pu.y + Math.sin(pu.bobPhase) * 0.012;
+      const rx = 0.068;
+      const ry = 0.068 * aspect;
+      const handPos = liveHands[pu.side];
 
-        if (item.mustExitHandFirst) {
-          const stillInside =
-            handPos !== null &&
-            Math.abs(handPos.normX - item.x) < rx * 1.05 &&
-            Math.abs(handPos.normY - drawY) < ry * 1.05;
-          if (!stillInside) {
-            item.mustExitHandFirst = false;
-          }
-        }
+      const selectRes = motion.checkIntentionalSelect(pu.side, pu.x, drawY, rx, ry);
+      const handInside =
+        handPos !== null &&
+        Math.hypot((handPos.normX - pu.x) / rx, (handPos.normY - drawY) / ry) <= 1.05;
+      const regionHit = motion.getRegionMotion(pu.x, drawY, rx, ry) > 0.25;
 
-        const alreadyHolding = this.items.some(
-          (other) => other.ownerSide === item.ownerSide && other.state === 'held'
-        );
+      if (!this.koTriggered && (selectRes.hit || handInside || regionHit)) {
+        const rifle = this.rifles[pu.side];
+        const px = pu.x * width;
+        const py = drawY * height;
 
-        if (
-          !this.koTriggered &&
-          !alreadyHolding &&
-          item.spawnGrace <= 0 &&
-          this.throwCooldown[item.ownerSide] <= 0
-        ) {
-          const selectRes = motion.checkIntentionalSelect(item.ownerSide, item.x, drawY, rx, ry);
-          const handInside =
-            !item.mustExitHandFirst &&
-            handPos !== null &&
-            Math.hypot((handPos.normX - item.x) / rx, (handPos.normY - drawY) / ry) <= 1.0;
-          const regionHit =
-            !item.mustExitHandFirst && motion.getRegionMotion(item.x, drawY, rx, ry) > 0.25;
-          const allowedSelect = selectRes.hit && (!selectRes.viaHand || !item.mustExitHandFirst);
-
-          if (allowedSelect || handInside || regionHit) {
-            item.state = 'held';
-            item.x = handPos ? handPos.normX : item.x;
-            item.y = handPos ? handPos.normY : drawY;
-            item.grabX = item.x;
-            item.peakFrontX = item.x;
-            item.peakBackX = item.x;
-            item.windUpCharged = false;
-            item.pullProgress = 0;
-            item.lostHandTimer = 0;
-            soundEngine.playShamashGrab();
-          }
-        }
-
-        activeItems.push(item);
-      } else if (item.state === 'held') {
-        const side = item.ownerSide;
-        const forwardDir = side === 'left' ? 1 : -1;
-        const backDir = -forwardDir;
-        const handPos = liveHands[side];
-
-        if (!handPos) {
-          item.lostHandTimer += dt;
-          // If player swung hard across the center divider while charged, complete the throw!
-          const nearDivider = side === 'left' ? item.x >= 0.37 : item.x <= 0.63;
-          if (item.windUpCharged && nearDivider) {
-            this.throwCooldown[side] = 0.16;
-            this.launchProjectile(item);
-            activeItems.push(item);
-            continue;
-          }
-          if (item.lostHandTimer > 0.55) {
-            // Safely release back to waiting if player dropped their hand away
-            item.state = 'waiting';
-            item.spawnGrace = 0.2;
-            item.windUpCharged = false;
-            item.pullProgress = 0;
-          }
-          activeItems.push(item);
-          continue;
-        }
-
-        item.lostHandTimer = 0;
-        item.x =
-          side === 'left'
-            ? Math.max(0.04, Math.min(0.46, handPos.normX))
-            : Math.max(0.54, Math.min(0.96, handPos.normX));
-        item.y = Math.max(0.16, Math.min(0.9, handPos.normY));
-
-        if (!item.windUpCharged) {
-          // Track furthest forward position before pullback starts
-          if ((item.x - item.peakFrontX) * forwardDir > 0) {
-            item.peakFrontX = item.x;
-          }
-          const pullDist = (item.x - item.peakFrontX) * backDir;
-          item.pullProgress = Math.max(0, Math.min(1, pullDist / REQUIRED_PULLBACK));
-
-          if (pullDist >= REQUIRED_PULLBACK) {
-            item.windUpCharged = true;
-            item.pullProgress = 1;
-            item.peakBackX = item.x;
-            soundEngine.playTorchTone(3);
-          }
+        if (pu.kind === 'medkit') {
+          const prevHp = scores[pu.side];
+          scores[pu.side] = Math.min(100, scores[pu.side] + MEDKIT_HEAL);
+          if (scores[pu.side] !== prevHp) hpChanged = true;
+          this.spawnBurst(px, py, `+${MEDKIT_HEAL}% ❤️`, '#4ADE80', '#4ADE80');
+        } else if (pu.kind === 'rapid') {
+          rifle.rapidTimer = RAPID_DURATION;
+          rifle.ammo = rifle.maxAmmo;
+          rifle.reloadingTimer = 0;
+          this.spawnBurst(px, py, 'אש כפולה! ⚡', '#38BDF8', '#38BDF8');
         } else {
-          // Keep expanding peakBackX if hand pulls even further back
-          if ((item.x - item.peakBackX) * backDir > 0) {
-            item.peakBackX = item.x;
-          }
-          const forwardDist = (item.x - item.peakBackX) * forwardDir;
-          const forwardVel = handVx[side] * forwardDir;
-
-          if (
-            (forwardDist >= REQUIRED_FORWARD_FAST && forwardVel >= 0.25) ||
-            forwardDist >= REQUIRED_FORWARD_STEADY
-          ) {
-            this.throwCooldown[side] = 0.16;
-            this.launchProjectile(item);
-          }
+          rifle.shieldTimer = SHIELD_DURATION;
+          this.spawnBurst(px, py, 'מגן פעיל! 🛡️', '#FACC15', '#60A5FA');
         }
 
-        activeItems.push(item);
+        soundEngine.playPowerup();
+        continue;
+      }
+
+      remainingPowerUps.push(pu);
+    }
+    this.powerUps = remainingPowerUps;
+
+    // 3. Update each player's rifle pickup, ammo/reload, aiming lock-on, and firing
+    (['left', 'right'] as PlayerSide[]).forEach((side) => {
+      const rifle = this.rifles[side];
+      const handPos = liveHands[side];
+      const oppSide: PlayerSide = side === 'left' ? 'right' : 'left';
+      const oppTarget = this.targets[oppSide];
+
+      rifle.bobPhase += dt * 3.4;
+      rifle.muzzleFlash = Math.max(0, rifle.muzzleFlash - dt * 9.5);
+      rifle.recoil = Math.max(0, rifle.recoil - dt * 8.0);
+      rifle.fireTimer = Math.max(0, rifle.fireTimer - dt);
+      rifle.rapidTimer = Math.max(0, rifle.rapidTimer - dt);
+      rifle.shieldTimer = Math.max(0, rifle.shieldTimer - dt);
+
+      if (rifle.state === 'pickup') {
+        rifle.lockedOn = false;
+        const drawY = rifle.pickupY + Math.sin(rifle.bobPhase) * 0.012;
+        const rx = 0.085;
+        const ry = 0.085 * aspect;
+
+        const selectRes = motion.checkIntentionalSelect(side, rifle.pickupX, drawY, rx, ry);
+        const handInside =
+          handPos !== null &&
+          Math.hypot((handPos.normX - rifle.pickupX) / rx, (handPos.normY - drawY) / ry) <= 1.05;
+        const regionHit = motion.getRegionMotion(rifle.pickupX, drawY, rx, ry) > 0.25;
+
+        if (!this.koTriggered && (selectRes.hit || handInside || regionHit)) {
+          rifle.state = 'equipped';
+          rifle.x = handPos ? handPos.normX : rifle.pickupX;
+          rifle.y = handPos ? handPos.normY : drawY;
+          rifle.ammo = rifle.maxAmmo;
+          rifle.reloadingTimer = 0;
+          rifle.lostHandTimer = 0;
+          rifle.fireTimer = 0.05;
+          soundEngine.playGunPickup();
+        }
+        return;
+      }
+
+      // Equipped state
+      if (handPos) {
+        rifle.lostHandTimer = 0;
+        rifle.x =
+          side === 'left'
+            ? Math.max(0.08, Math.min(0.42, handPos.normX))
+            : Math.max(0.58, Math.min(0.92, handPos.normX));
+        rifle.y = Math.max(0.18, Math.min(0.88, handPos.normY));
       } else {
-        // Flying across center divider to opponent's side
-        item.progress += item.flightSpeed * dt;
-        item.rotation += item.rotSpeed * dt;
+        rifle.lostHandTimer += dt;
+        if (rifle.lostHandTimer > 2.8) {
+          rifle.state = 'pickup';
+          rifle.x = rifle.pickupX;
+          rifle.y = rifle.pickupY;
+          rifle.lockedOn = false;
+          rifle.reloadingTimer = 0;
+          return;
+        }
+      }
 
-        const arcLift = Math.sin(Math.min(1, item.progress) * Math.PI) * 0.16;
-        item.x = item.startX + (item.targetX - item.startX) * item.progress;
-        item.y = item.startY + (item.targetY - item.startY) * item.progress - arcLift;
+      // Magazine reload when player dips hand into bottom reload strip
+      if (rifle.reloadingTimer > 0) {
+        rifle.reloadingTimer = Math.max(0, rifle.reloadingTimer - dt);
+        rifle.lockedOn = false;
+        if (rifle.reloadingTimer === 0) {
+          rifle.ammo = rifle.maxAmmo;
+          this.popups.push({
+            x: rifle.x * width,
+            y: rifle.y * height - 28,
+            text: `+${rifle.maxAmmo} 🔄`,
+            color: '#4ADE80',
+            alpha: 1,
+            vy: -65,
+          });
+        }
+        return;
+      }
 
-        if (this.particles.length < 140) {
-          this.particles.push({
-            x: item.x * width + (Math.random() - 0.5) * 8,
-            y: item.y * height + (Math.random() - 0.5) * 8,
-            vx: (Math.random() - 0.5) * 35,
-            vy: -25 - Math.random() * 25,
-            size: 3.5 + Math.random() * 4.5,
-            color: Math.random() < 0.45 ? '#FACC15' : '#94A3B8',
-            alpha: 0.85,
-            decay: 2.6,
+      const needsReload = rifle.ammo === 0 || (rifle.ammo <= 3 && rifle.y >= 0.79);
+      if (needsReload && rifle.y >= RELOAD_ZONE_Y) {
+        rifle.reloadingTimer = RELOAD_DURATION;
+        rifle.lockedOn = false;
+        soundEngine.playGunPickup();
+        return;
+      }
+
+      const alignedY = Math.abs(rifle.y - oppTarget.y) <= AIM_Y_TOLERANCE;
+      rifle.lockedOn = alignedY && rifle.ammo > 0 && !this.koTriggered;
+
+      if (rifle.lockedOn && rifle.fireTimer <= 0) {
+        const isRapid = rifle.rapidTimer > 0;
+        rifle.fireTimer = isRapid ? RAPID_FIRE_INTERVAL : FIRE_INTERVAL;
+        rifle.ammo = Math.max(0, rifle.ammo - 1);
+        rifle.muzzleFlash = 1.0;
+        rifle.recoil = 1.0;
+
+        const dir = side === 'left' ? 1 : -1;
+        const barrelX = rifle.x + dir * 0.055;
+        const barrelY = rifle.y - 0.008;
+
+        if (isRapid) {
+          // Twin parallel high-speed rounds
+          this.bullets.push(
+            {
+              ownerSide: side,
+              targetSide: oppSide,
+              x: barrelX,
+              y: barrelY - 0.015,
+              prevX: barrelX,
+              vx: dir * BULLET_SPEED * 1.15,
+              damage: BULLET_DAMAGE,
+              isRapid: true,
+            },
+            {
+              ownerSide: side,
+              targetSide: oppSide,
+              x: barrelX,
+              y: barrelY + 0.015,
+              prevX: barrelX,
+              vx: dir * BULLET_SPEED * 1.15,
+              damage: BULLET_DAMAGE,
+              isRapid: true,
+            }
+          );
+        } else {
+          this.bullets.push({
+            ownerSide: side,
+            targetSide: oppSide,
+            x: barrelX,
+            y: barrelY,
+            prevX: barrelX,
+            vx: dir * BULLET_SPEED,
+            damage: BULLET_DAMAGE,
+            isRapid: false,
           });
         }
 
-        if (item.progress >= 1.0) {
-          if (!this.koTriggered) {
-            scores[item.targetSide] = Math.max(0, scores[item.targetSide] - item.damage);
-            hpChanged = true;
-            this.shakeTimer[item.targetSide] = 0.3;
-            this.hitFlash[item.targetSide] = 1.0;
-            soundEngine.playBomb();
-            this.spawnExplosion(item.targetX * width, item.targetY * height, item.damage, item.kind);
+        this.spawnShotEffects(barrelX, barrelY, dir, isRapid, width, height);
+        soundEngine.playGunshot();
 
-            if (scores[item.targetSide] <= 0) {
-              this.koTriggered = true;
-            }
+        if (rifle.ammo === 0) {
+          soundEngine.playEmptyClick();
+        }
+      }
+    });
+
+    // 4. Advance bullets, check temporary shield blocks, and apply opponent hits
+    const activeBullets: BulletTracer[] = [];
+    for (const b of this.bullets) {
+      b.prevX = b.x;
+      b.x += b.vx * dt;
+
+      const targetSide = b.targetSide;
+      const targetRifle = this.rifles[targetSide];
+      const shieldLineX = targetSide === 'left' ? 0.44 : 0.56;
+
+      // Shield interception near center line on defender's half
+      if (targetRifle.shieldTimer > 0) {
+        const hitShield =
+          b.vx > 0
+            ? b.prevX <= shieldLineX && b.x >= shieldLineX
+            : b.prevX >= shieldLineX && b.x <= shieldLineX;
+        if (hitShield) {
+          this.shieldFlash[targetSide] = 1.0;
+          this.spawnBurst(shieldLineX * width, b.y * height, 'נחסם! 🛡️', '#60A5FA', '#93C5FD');
+          soundEngine.playShieldBlock();
+          continue;
+        }
+      }
+
+      const target = this.targets[targetSide];
+      const crossedTarget =
+        b.vx > 0
+          ? b.prevX <= target.x && b.x >= target.x
+          : b.prevX >= target.x && b.x <= target.x;
+
+      if (crossedTarget) {
+        if (Math.abs(b.y - target.y) <= 0.16 && !this.koTriggered) {
+          scores[targetSide] = Math.max(0, scores[targetSide] - b.damage);
+          hpChanged = true;
+          this.shakeTimer[targetSide] = 0.2;
+          this.hitFlash[targetSide] = 1.0;
+          this.spawnBurst(
+            target.x * width,
+            b.y * height,
+            `-${b.damage}% 💥`,
+            '#FB7185',
+            b.isRapid ? '#38BDF8' : '#FB7185'
+          );
+
+          if (scores[targetSide] <= 0) {
+            this.koTriggered = true;
           }
           continue;
         }
+      }
 
-        activeItems.push(item);
+      if (b.x > -0.05 && b.x < 1.05) {
+        activeBullets.push(b);
       }
     }
+    this.bullets = activeBullets;
 
-    this.items = activeItems;
-
-    const activeRings: ShockwaveRing[] = [];
-    for (const r of this.rings) {
-      r.radius += (r.maxRadius - r.radius) * Math.min(1, dt * 11);
-      r.alpha -= 2.4 * dt;
-      if (r.alpha > 0.03) activeRings.push(r);
-    }
-    this.rings = activeRings;
-
-    const activeParticles: ExplosionParticle[] = [];
+    // 5. Particles & popups
+    const activeParticles: ImpactParticle[] = [];
     for (const p of this.particles) {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      p.vy += 220 * dt;
+      p.vy += 260 * dt;
       p.alpha -= p.decay * dt;
       if (p.alpha > 0.03) activeParticles.push(p);
     }
     this.particles = activeParticles;
 
-    const activePopups: FloatingDamage[] = [];
+    const activePopups: FloatingText[] = [];
     for (const pop of this.popups) {
       pop.y += pop.vy * dt;
-      pop.alpha -= 1.4 * dt;
+      pop.alpha -= 1.45 * dt;
       if (pop.alpha > 0.03) activePopups.push(pop);
     }
     this.popups = activePopups;
@@ -482,12 +610,13 @@ export class DuelGame {
     const now = performance.now();
     const halfW = width / 2;
 
-    // 1. Per-side hit flash & crisp prompt bar
+    // 1. Per-side hit flash, reload zone banner when empty, active buffs, & bottom prompt
     (['left', 'right'] as PlayerSide[]).forEach((side) => {
       const isLeft = side === 'left';
       const xStart = isLeft ? 0 : halfW;
+      const rifle = this.rifles[side];
       const shakeAmt =
-        this.shakeTimer[side] > 0 ? Math.sin(now * 0.09) * 6 * (this.shakeTimer[side] / 0.3) : 0;
+        this.shakeTimer[side] > 0 ? Math.sin(now * 0.1) * 7 * (this.shakeTimer[side] / 0.2) : 0;
 
       ctx.save();
       ctx.beginPath();
@@ -495,17 +624,55 @@ export class DuelGame {
       ctx.clip();
 
       if (this.hitFlash[side] > 0.02) {
-        ctx.strokeStyle = `rgba(244, 63, 94, ${this.hitFlash[side] * 0.85})`;
+        ctx.strokeStyle = `rgba(244, 63, 94, ${this.hitFlash[side] * 0.9})`;
         ctx.lineWidth = 10;
         ctx.strokeRect(xStart + 5, 5, halfW - 10, height - 10);
       }
 
-      const heldItem = this.items.find((it) => it.ownerSide === side && it.state === 'held');
-      const hint = heldItem
-        ? heldItem.windUpCharged
-          ? 'עכשיו זרקו קדימה לעבר היריב! 💥'
-          : 'משכו אחורה לתנופה... ↩️'
-        : 'תפסו רימון, משכו אחורה וזרקו קדימה! 💣';
+      // Glowing Energy Shield Barrier protecting player's half
+      if (rifle.shieldTimer > 0) {
+        const sx = (isLeft ? 0.44 : 0.56) * width;
+        const flashBoost = this.shieldFlash[side] * 0.35;
+        ctx.strokeStyle = `rgba(96, 165, 250, ${0.72 + flashBoost})`;
+        ctx.lineWidth = 8 + this.shieldFlash[side] * 5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(sx, height * 0.15);
+        ctx.lineTo(sx, height * 0.86);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#E0F2FE';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(sx, height * 0.15);
+        ctx.lineTo(sx, height * 0.86);
+        ctx.stroke();
+      }
+
+      // Highlighted bottom reload zone when magazine hits 0
+      if (rifle.state === 'equipped' && rifle.ammo === 0 && rifle.reloadingTimer === 0) {
+        const pulseAlpha = 0.22 + Math.sin(now * 0.015) * 0.1;
+        ctx.fillStyle = `rgba(251, 146, 60, ${pulseAlpha})`;
+        ctx.fillRect(xStart + 10, height * RELOAD_ZONE_Y, halfW - 20, height * (1 - RELOAD_ZONE_Y) - 42);
+        ctx.strokeStyle = '#FB923C';
+        ctx.setLineDash([8, 6]);
+        ctx.lineWidth = 3;
+        ctx.strokeRect(xStart + 10, height * RELOAD_ZONE_Y, halfW - 20, height * (1 - RELOAD_ZONE_Y) - 42);
+        ctx.setLineDash([]);
+      }
+
+      const hint =
+        rifle.state === 'pickup'
+          ? 'תפסו את הרובה כדי להתחיל! 🔫'
+          : rifle.reloadingTimer > 0
+          ? 'טוען מחסנית... 🔄'
+          : rifle.ammo === 0
+          ? 'נגמרו הכדורים! הורידו יד למטה לטעינה 🔄'
+          : rifle.lockedOn
+          ? rifle.rapidTimer > 0
+            ? 'אש כפולה אוטומטית על היריב! ⚡🔥'
+            : 'נעול על היריב — אש אוטומטית! 🔥'
+          : 'כוונו מול היריב כדי לירות | אספו בונוסים! 🎯';
 
       const centerX = xStart + halfW / 2 + shakeAmt;
       const labelFontSize = Math.max(11, Math.min(14, Math.round(halfW * 0.065)));
@@ -514,117 +681,247 @@ export class DuelGame {
       ctx.lineWidth = 4;
       ctx.strokeStyle = 'rgba(9, 18, 44, 0.9)';
       ctx.strokeText(hint, centerX, height - 22, halfW * 0.92);
-      ctx.fillStyle = heldItem?.windUpCharged ? '#4ADE80' : '#FEF08A';
+      ctx.fillStyle =
+        rifle.ammo === 0
+          ? '#FB923C'
+          : rifle.lockedOn
+          ? '#4ADE80'
+          : '#FEF08A';
       ctx.fillText(hint, centerX, height - 22, halfW * 0.92);
+
+      // Compact Ammo + Active Buff indicator row beneath top HUD
+      if (rifle.state === 'equipped') {
+        const pipStartX = isLeft ? xStart + 18 : xStart + halfW - 18 - rifle.maxAmmo * 12;
+        const pipY = height * 0.14;
+        for (let i = 0; i < rifle.maxAmmo; i++) {
+          ctx.fillStyle =
+            i < rifle.ammo
+              ? rifle.rapidTimer > 0
+                ? '#38BDF8'
+                : '#FACC15'
+              : 'rgba(15, 23, 42, 0.65)';
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.roundRect(pipStartX + i * 12, pipY, 8, 16, 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
 
       ctx.restore();
     });
 
-    // 2. Draw waiting, held (with wind-up indicator), and flying grenades/bombs
-    for (const item of this.items) {
-      const cx = item.x * width;
-      const cy =
-        (item.state === 'waiting' ? item.y + Math.sin(item.bobPhase) * 0.012 : item.y) * height;
-      const scale =
-        item.state === 'flying'
-          ? 1 + Math.sin(Math.min(1, item.progress) * Math.PI) * 0.38
-          : item.state === 'held'
-          ? 1.16
-          : 1;
-      const r = Math.max(19, item.radius * width) * scale;
+    // 2. Draw floating Power-Ups (Medkit ❤️, Rapid-Fire ⚡, Shield 🛡️)
+    for (const pu of this.powerUps) {
+      const cx = pu.x * width;
+      const cy = (pu.y + Math.sin(pu.bobPhase) * 0.012) * height;
+      const r = Math.max(20, Math.min(28, width * 0.025));
+      const pulse = 1 + Math.sin(now * 0.012 + pu.id) * 0.08;
+
+      const color =
+        pu.kind === 'medkit' ? '#4ADE80' : pu.kind === 'rapid' ? '#38BDF8' : '#FACC15';
+      const icon = pu.kind === 'medkit' ? '❤️' : pu.kind === 'rapid' ? '⚡' : '🛡️';
+      const label = pu.kind === 'medkit' ? '+15%' : pu.kind === 'rapid' ? 'אש כפולה' : 'מגן';
 
       ctx.save();
       ctx.translate(cx, cy);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.2 * pulse, 0, Math.PI * 2);
+      ctx.stroke();
 
-      if (item.state === 'waiting') {
-        const pulse = 1 + Math.sin(now * 0.009 + item.id) * 0.08;
-        const ringColor = item.ownerSide === 'left' ? '#38BDF8' : '#FACC15';
-        ctx.strokeStyle = ringColor;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(0, 0, r * 1.28 * pulse, 0, Math.PI * 2);
-        ctx.stroke();
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
-        ctx.fillStyle =
-          item.ownerSide === 'left' ? 'rgba(56, 189, 248, 0.16)' : 'rgba(250, 204, 21, 0.16)';
-        ctx.fill();
-      } else if (item.state === 'held') {
-        // Circular wind-up charge meter around the held grenade/bomb
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
-        ctx.lineWidth = 5;
-        ctx.beginPath();
-        ctx.arc(0, 0, r * 1.48, 0, Math.PI * 2);
-        ctx.stroke();
+      ctx.font = `${Math.round(r * 1.1)}px "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(icon, 0, 1);
 
-        const pct = item.windUpCharged ? 1 : item.pullProgress;
-        if (pct > 0.02) {
-          ctx.strokeStyle = item.windUpCharged ? '#4ADE80' : '#38BDF8';
-          ctx.lineWidth = 6;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.arc(0, 0, r * 1.48, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
-          ctx.stroke();
-        }
-
-        // Bold directional guidance arrow: backward to charge, forward to throw!
-        const forwardDir = item.ownerSide === 'left' ? 1 : -1;
-        const arrowDir = item.windUpCharged ? forwardDir : -forwardDir;
-        const arrowColor = item.windUpCharged ? '#4ADE80' : '#FACC15';
-        const arrowDist = r * 1.85 + Math.sin(now * 0.015) * 6;
-        const ax = arrowDir * arrowDist;
-
-        ctx.strokeStyle = arrowColor;
-        ctx.fillStyle = arrowColor;
-        ctx.lineWidth = 5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(arrowDir * r * 1.2, 0);
-        ctx.lineTo(ax, 0);
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(ax + arrowDir * 12, 0);
-        ctx.lineTo(ax - arrowDir * 4, -9);
-        ctx.lineTo(ax - arrowDir * 4, 9);
-        ctx.closePath();
-        ctx.fill();
-      }
-
-      ctx.rotate(item.rotation);
-      if (item.kind === 'grenade') {
-        this.drawGrenade(ctx, r, now);
-      } else {
-        this.drawHeavyBomb(ctx, r, now);
-      }
+      ctx.font = '800 12px Rubik, sans-serif';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(9, 18, 44, 0.9)';
+      ctx.strokeText(label, 0, r * 1.55);
+      ctx.fillStyle = color;
+      ctx.fillText(label, 0, r * 1.55);
       ctx.restore();
+    }
 
-      if (item.state === 'waiting') {
+    // 3. Draw opponent target reticles
+    (['left', 'right'] as PlayerSide[]).forEach((side) => {
+      const tgt = this.targets[side];
+      const shooterSide: PlayerSide = side === 'left' ? 'right' : 'left';
+      const isLockedByShooter = this.rifles[shooterSide].lockedOn;
+      const tx = tgt.x * width;
+      const ty = tgt.y * height;
+      const r = Math.max(22, Math.min(34, Math.min(width, height) * 0.048));
+
+      ctx.save();
+      ctx.translate(tx, ty);
+
+      if (!tgt.hasLiveHand) {
+        ctx.fillStyle = isLockedByShooter ? 'rgba(244, 63, 94, 0.32)' : 'rgba(148, 163, 184, 0.25)';
+        ctx.strokeStyle = isLockedByShooter ? '#FB7185' : 'rgba(226, 232, 240, 0.65)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(0, -r * 0.35, r * 0.36, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.roundRect(-r * 0.52, r * 0.05, r * 1.04, r * 0.85, r * 0.35);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      const ringColor = isLockedByShooter
+        ? '#EF4444'
+        : side === 'left'
+        ? 'rgba(56, 189, 248, 0.45)'
+        : 'rgba(250, 204, 21, 0.45)';
+      ctx.strokeStyle = ringColor;
+      ctx.lineWidth = isLockedByShooter ? 4 : 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * (isLockedByShooter ? 1.28 : 1.05), 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (isLockedByShooter) {
+        const arm = r * 1.55;
+        ctx.beginPath();
+        ctx.moveTo(-arm, 0);
+        ctx.lineTo(-r * 0.85, 0);
+        ctx.moveTo(r * 0.85, 0);
+        ctx.lineTo(arm, 0);
+        ctx.moveTo(0, -arm);
+        ctx.lineTo(0, -r * 0.85);
+        ctx.moveTo(0, r * 0.85);
+        ctx.lineTo(0, arm);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    });
+
+    // 4. Draw rifles (pickup pad or equipped + laser sight + ammo badge)
+    (['left', 'right'] as PlayerSide[]).forEach((side) => {
+      const rifle = this.rifles[side];
+      const oppSide: PlayerSide = side === 'left' ? 'right' : 'left';
+      const oppTarget = this.targets[oppSide];
+      const dir = side === 'left' ? 1 : -1;
+      const gunLen = Math.max(64, Math.min(96, width * 0.072));
+
+      if (rifle.state === 'pickup') {
+        const px = rifle.pickupX * width;
+        const py = (rifle.pickupY + Math.sin(rifle.bobPhase) * 0.012) * height;
+        const pulse = 1 + Math.sin(now * 0.01) * 0.08;
+        const accent = side === 'left' ? '#38BDF8' : '#FACC15';
+
         ctx.save();
-        ctx.font = '800 12px Fredoka, Rubik, sans-serif';
+        ctx.translate(px, py);
+
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, gunLen * 0.68 * pulse, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = side === 'left' ? 'rgba(56, 189, 248, 0.18)' : 'rgba(250, 204, 21, 0.18)';
+        ctx.fill();
+
+        this.drawRifleSprite(ctx, gunLen, dir, side, 0, false, false);
+
+        ctx.font = '800 13px Rubik, sans-serif';
         ctx.textAlign = 'center';
         ctx.lineWidth = 3.5;
         ctx.strokeStyle = 'rgba(9, 18, 44, 0.92)';
-        const badge = `-${item.damage}%`;
-        ctx.strokeText(badge, cx, cy + r * 1.35);
-        ctx.fillStyle = item.kind === 'bomb' ? '#FB923C' : '#FEF08A';
-        ctx.fillText(badge, cx, cy + r * 1.35);
+        ctx.strokeText('תפוס רובה!', 0, gunLen * 0.88);
+        ctx.fillStyle = accent;
+        ctx.fillText('תפוס רובה!', 0, gunLen * 0.88);
+
+        ctx.restore();
+        return;
+      }
+
+      const gx = (rifle.x - dir * rifle.recoil * 0.014) * width;
+      const gy = rifle.y * height;
+      const barrelTipX = gx + dir * (gunLen * 0.64);
+      const barrelTipY = gy - gunLen * 0.08;
+
+      if (rifle.ammo > 0 && rifle.reloadingTimer === 0) {
+        const laserEndX = rifle.lockedOn ? oppTarget.x * width : side === 'left' ? width * 0.88 : width * 0.12;
+        ctx.save();
+        if (rifle.lockedOn) {
+          ctx.strokeStyle = rifle.rapidTimer > 0 ? 'rgba(56, 189, 248, 0.9)' : 'rgba(239, 68, 68, 0.82)';
+          ctx.lineWidth = rifle.rapidTimer > 0 ? 5 : 4;
+          ctx.beginPath();
+          ctx.moveTo(barrelTipX, barrelTipY);
+          ctx.lineTo(laserEndX, barrelTipY);
+          ctx.stroke();
+        } else {
+          ctx.setLineDash([8, 8]);
+          ctx.strokeStyle =
+            side === 'left' ? 'rgba(56, 189, 248, 0.38)' : 'rgba(250, 204, 21, 0.38)';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(barrelTipX, barrelTipY);
+          ctx.lineTo(laserEndX, barrelTipY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
         ctx.restore();
       }
-    }
 
-    // 3. Draw shockwave rings
-    for (const ring of this.rings) {
       ctx.save();
-      ctx.globalAlpha = Math.max(0, ring.alpha);
-      ctx.strokeStyle = ring.color;
-      ctx.lineWidth = 5;
+      ctx.translate(gx, gy);
+      this.drawRifleSprite(ctx, gunLen, dir, side, rifle.muzzleFlash, true, rifle.rapidTimer > 0);
+
+      // Crisp inline ammo counter right under the gun
+      ctx.font = '800 12px Fredoka, Rubik, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(9, 18, 44, 0.92)';
+      const ammoTxt = rifle.reloadingTimer > 0 ? '🔄 טוען...' : `${rifle.ammo}/${rifle.maxAmmo}`;
+      ctx.strokeText(ammoTxt, 0, gunLen * 0.55);
+      ctx.fillStyle = rifle.ammo === 0 ? '#FB923C' : rifle.rapidTimer > 0 ? '#38BDF8' : '#FFFFFF';
+      ctx.fillText(ammoTxt, 0, gunLen * 0.55);
+      ctx.restore();
+    });
+
+    // 5. Draw flying tracer bullets
+    for (const b of this.bullets) {
+      const bx = b.x * width;
+      const by = b.y * height;
+      const tailX = (b.x - Math.sign(b.vx) * 0.048) * width;
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = b.isRapid ? '#38BDF8' : b.ownerSide === 'left' ? '#38BDF8' : '#FACC15';
+      ctx.lineWidth = b.isRapid ? 8 : 7;
       ctx.beginPath();
-      ctx.arc(ring.x, ring.y, ring.radius, 0, Math.PI * 2);
+      ctx.moveTo(tailX, by);
+      ctx.lineTo(bx, by);
       ctx.stroke();
+
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(tailX + Math.sign(b.vx) * 10, by);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FEF08A';
+      ctx.beginPath();
+      ctx.arc(bx, by, 5.5, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
 
-    // 4. Draw explosion particles
+    // 6. Particles & floating popups
     for (const p of this.particles) {
       ctx.save();
       ctx.globalAlpha = Math.max(0, p.alpha);
@@ -635,11 +932,10 @@ export class DuelGame {
       ctx.restore();
     }
 
-    // 5. Draw floating damage popups
     for (const pop of this.popups) {
       ctx.save();
       ctx.globalAlpha = Math.max(0, pop.alpha);
-      ctx.font = '800 34px Fredoka, Rubik, sans-serif';
+      ctx.font = '800 32px Fredoka, Rubik, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.lineWidth = 5;
@@ -651,85 +947,110 @@ export class DuelGame {
     }
   }
 
-  private drawGrenade(ctx: CanvasRenderingContext2D, r: number, now: number): void {
-    ctx.fillStyle = '#94A3B8';
-    ctx.fillRect(-r * 0.22, -r * 1.04, r * 0.44, r * 0.28);
-    ctx.strokeStyle = '#E2E8F0';
-    ctx.lineWidth = Math.max(2, r * 0.08);
-    ctx.beginPath();
-    ctx.arc(-r * 0.36, -r * 0.88, r * 0.2, 0, Math.PI * 2);
-    ctx.stroke();
+  private drawRifleSprite(
+    ctx: CanvasRenderingContext2D,
+    len: number,
+    dir: number,
+    side: PlayerSide,
+    muzzleFlash: number,
+    withGripHand: boolean,
+    isRapid: boolean
+  ): void {
+    const accent = isRapid ? '#38BDF8' : side === 'left' ? '#38BDF8' : '#FACC15';
 
-    const bodyGrad = ctx.createRadialGradient(-r * 0.25, -r * 0.2, r * 0.1, 0, r * 0.08, r);
-    bodyGrad.addColorStop(0, '#84CC16');
-    bodyGrad.addColorStop(0.55, '#4D7C0F');
-    bodyGrad.addColorStop(1, '#1A2E05');
-    ctx.fillStyle = bodyGrad;
-    ctx.strokeStyle = '#BEF264';
-    ctx.lineWidth = Math.max(2, r * 0.07);
+    ctx.save();
+    ctx.scale(dir, 1);
+
+    ctx.fillStyle = '#334155';
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.ellipse(0, r * 0.1, r * 0.74, r * 0.88, 0, 0, Math.PI * 2);
+    ctx.moveTo(-len * 0.56, -len * 0.1);
+    ctx.lineTo(-len * 0.24, -len * 0.1);
+    ctx.lineTo(-len * 0.24, len * 0.08);
+    ctx.lineTo(-len * 0.58, len * 0.16);
+    ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(26, 46, 5, 0.65)';
-    ctx.lineWidth = Math.max(1.5, r * 0.06);
+    ctx.fillStyle = '#1E293B';
     ctx.beginPath();
-    ctx.moveTo(-r * 0.66, -r * 0.15);
-    ctx.lineTo(r * 0.66, -r * 0.15);
-    ctx.moveTo(-r * 0.72, r * 0.2);
-    ctx.lineTo(r * 0.72, r * 0.2);
-    ctx.moveTo(-r * 0.54, r * 0.54);
-    ctx.lineTo(r * 0.54, r * 0.54);
-    ctx.moveTo(0, -r * 0.72);
-    ctx.lineTo(0, r * 0.92);
+    ctx.moveTo(len * 0.04, len * 0.05);
+    ctx.lineTo(len * 0.16, len * 0.05);
+    ctx.lineTo(len * 0.22, len * 0.28);
+    ctx.lineTo(len * 0.09, len * 0.3);
+    ctx.closePath();
+    ctx.fill();
     ctx.stroke();
 
-    const pulse = 0.85 + Math.sin(now * 0.025) * 0.25;
-    ctx.fillStyle = '#FACC15';
+    ctx.fillStyle = '#475569';
     ctx.beginPath();
-    ctx.arc(r * 0.3, -r * 1.02, r * 0.2 * pulse, 0, Math.PI * 2);
+    ctx.roundRect(-len * 0.14, len * 0.04, len * 0.14, len * 0.24, 4);
     ctx.fill();
-  }
-
-  private drawHeavyBomb(ctx: CanvasRenderingContext2D, r: number, now: number): void {
-    ctx.strokeStyle = '#F59E0B';
-    ctx.lineWidth = Math.max(3, r * 0.12);
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(0, -r * 0.75);
-    ctx.quadraticCurveTo(r * 0.35, -r * 1.18, r * 0.58, -r * 0.96);
     ctx.stroke();
 
-    const pulse = 0.85 + Math.sin(now * 0.03) * 0.25;
-    ctx.fillStyle = '#FACC15';
+    ctx.fillStyle = '#1E293B';
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.arc(r * 0.6, -r * 0.96, r * 0.24 * pulse, 0, Math.PI * 2);
+    ctx.roundRect(-len * 0.26, -len * 0.14, len * 0.62, len * 0.2, 5);
     ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    ctx.fillRect(-len * 0.18, -len * 0.06, len * 0.44, len * 0.05);
+
+    ctx.fillStyle = '#0F172A';
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(-len * 0.1, -len * 0.25, len * 0.26, len * 0.1, 4);
+    ctx.fill();
+    ctx.stroke();
     ctx.fillStyle = '#EF4444';
     ctx.beginPath();
-    ctx.arc(r * 0.6, -r * 0.96, r * 0.12 * pulse, 0, Math.PI * 2);
+    ctx.arc(len * 0.15, -len * 0.2, len * 0.032, 0, Math.PI * 2);
     ctx.fill();
 
-    const bombGrad = ctx.createRadialGradient(-r * 0.28, -r * 0.28, r * 0.1, 0, 0, r);
-    bombGrad.addColorStop(0, '#64748B');
-    bombGrad.addColorStop(0.5, '#1E293B');
-    bombGrad.addColorStop(1, '#020617');
-    ctx.fillStyle = bombGrad;
-    ctx.strokeStyle = '#FB923C';
-    ctx.lineWidth = Math.max(2.5, r * 0.08);
+    ctx.fillStyle = '#94A3B8';
+    ctx.strokeStyle = '#0F172A';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(0, 0, r * 0.88, 0, Math.PI * 2);
+    ctx.roundRect(len * 0.35, -len * 0.11, len * 0.3, len * 0.07, 3);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = '#F97316';
-    ctx.beginPath();
-    ctx.arc(0, r * 0.06, r * 0.28, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#FEF08A';
-    ctx.beginPath();
-    ctx.arc(0, r * 0.1, r * 0.14, 0, Math.PI * 2);
-    ctx.fill();
+    if (withGripHand) {
+      ctx.fillStyle = '#FDE68A';
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.roundRect(-len * 0.16, len * 0.02, len * 0.18, len * 0.16, 6);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    if (muzzleFlash > 0.05) {
+      const tipX = len * 0.66;
+      const tipY = -len * 0.075;
+      const fSize = len * (0.28 + muzzleFlash * 0.24);
+      ctx.globalAlpha = muzzleFlash;
+      ctx.fillStyle = isRapid ? '#38BDF8' : '#F97316';
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY - fSize * 0.45);
+      ctx.lineTo(tipX + fSize * 1.15, tipY);
+      ctx.lineTo(tipX, tipY + fSize * 0.45);
+      ctx.lineTo(tipX + fSize * 0.35, tipY - fSize * 0.65);
+      ctx.lineTo(tipX + fSize * 0.35, tipY + fSize * 0.65);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#FEF9C3';
+      ctx.beginPath();
+      ctx.arc(tipX + fSize * 0.25, tipY, fSize * 0.28, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
   }
 }

@@ -260,7 +260,7 @@ export const VictoryScreen: React.FC<VictoryScreenProps> = ({
           </h1>
           <p className="landscape-victory-subtitle text-sm sm:text-lg text-sky-100 font-medium">
             {isKnockout
-              ? 'ניצחון בנוקאאוט מוחץ בדו-קרב הפצצות והרימונים!'
+              ? 'ניצחון בנוקאאוט מוחץ בדו-קרב הרובים!'
               : `תוצאות האליפות לאחר ${result.duration} שניות`}
           </p>
         </div>

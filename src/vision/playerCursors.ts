@@ -3,7 +3,7 @@ import { TrackedFinger } from './handTracker';
 
 export interface PlayerCursorVisualState {
   eatFlash?: Partial<Record<PlayerSide, number>>;
-  duelHeld?: Partial<Record<PlayerSide, { charged: boolean; progress: number }>>;
+  duelEquipped?: Partial<Record<PlayerSide, { lockedOn: boolean }>>;
   hanukkiahHolding?: Partial<Record<PlayerSide, boolean>>;
 }
 
@@ -50,18 +50,12 @@ export function drawGameCursors(
       }
       drawCartoonHand(ctx, baseRadius, accent, halo, holding ? 'grip' : 'open', c.side);
     } else if (mode === 'duel') {
-      const held = state?.duelHeld?.[c.side];
-      if (held) {
-        ctx.translate(0, baseRadius * 0.38);
+      const equipped = state?.duelEquipped?.[c.side];
+      if (isGameplayActive && equipped) {
+        ctx.restore();
+        continue;
       }
-      drawCartoonHand(
-        ctx,
-        baseRadius,
-        held?.charged ? '#4ADE80' : accent,
-        held?.charged ? 'rgba(74, 222, 128, 0.32)' : halo,
-        held ? 'grip' : 'open',
-        c.side
-      );
+      drawCartoonHand(ctx, baseRadius, accent, halo, 'open', c.side);
     } else if (mode === 'coins') {
       drawCartoonHand(ctx, baseRadius, accent, halo, 'coins', c.side);
     } else if (mode === 'dreidel') {

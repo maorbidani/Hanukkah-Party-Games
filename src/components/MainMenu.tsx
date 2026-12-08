@@ -126,9 +126,9 @@ const GAMES: Array<{
   },
   {
     mode: 'duel',
-    emoji: '💣',
-    title: 'דו-קרב פצצות ורימונים (1 נגד 1)',
-    description: 'תפסו רימון או פצצה, משכו אחורה לתנופה וזרקו קדימה על היריב עד 0%!',
+    emoji: '🔫',
+    title: 'ראש בראש — קרב רובים (1 נגד 1)',
+    description: 'תפסו רובה, כוונו ליריב (8 כדורים במחסנית — הורידו יד לטעינה) ואספו ❤️⚡🛡️!',
     gradient: 'from-rose-600/95 via-red-600/95 to-amber-500/95',
     border: 'border-rose-300/85',
     shadow: 'shadow-[0_10px_24px_rgba(244,63,94,0.36)]',

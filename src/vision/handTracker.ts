@@ -49,6 +49,7 @@ export class HandTracker {
   private appliedLowLight: boolean = false;
   private isUpdatingOptions: boolean = false;
   private readonly lowLightLut = new Uint8ClampedArray(256);
+  private lastLutBucket: number = -1;
 
   public setLowLightMode(enabled: boolean): void {
     this.lowLightMode = enabled;
@@ -133,14 +134,18 @@ export class HandTracker {
     }
     const avgLuma = sampleCount > 0 ? lumaSum / sampleCount : 128;
 
-    // Even in moderate dimness lift contrast; in deep dark boost up to 2.75x + gamma curve
-    const gain = avgLuma < 120 ? Math.min(2.75, Math.max(1.25, 132 / Math.max(16, avgLuma))) : 1.15;
-    const gamma = avgLuma < 90 ? 0.54 : 0.72;
-
+    // Cache LUT per 4-luma bucket to skip 256 Math.pow() calls on steady frames
+    const bucket = Math.round(avgLuma / 4);
     const lut = this.lowLightLut;
-    for (let v = 0; v < 256; v++) {
-      const lifted = Math.pow(v / 255, gamma) * 255 * gain;
-      lut[v] = lifted > 255 ? 255 : lifted < 0 ? 0 : lifted | 0;
+    if (bucket !== this.lastLutBucket) {
+      this.lastLutBucket = bucket;
+      // Even in moderate dimness lift contrast; in deep dark boost up to 2.75x + gamma curve
+      const gain = avgLuma < 120 ? Math.min(2.75, Math.max(1.25, 132 / Math.max(16, avgLuma))) : 1.15;
+      const gamma = avgLuma < 90 ? 0.54 : 0.72;
+      for (let v = 0; v < 256; v++) {
+        const lifted = Math.pow(v / 255, gamma) * 255 * gain;
+        lut[v] = lifted > 255 ? 255 : lifted < 0 ? 0 : lifted | 0;
+      }
     }
 
     for (let i = 0; i < len; i += 4) {
@@ -248,14 +253,16 @@ export class HandTracker {
       video.currentTime === this.lastVideoTime
     ) {
       // Between MediaPipe frames, smoothly project cursor along current velocity for zero-lag feel
+      const projFactor = this.lowLightMode ? 0.95 : 0.85;
+      const damp = this.lowLightMode ? 0.96 : 0.92;
       for (const f of this.fingers) {
         f.prevNormX = f.normX;
         f.prevNormY = f.normY;
-        if (f.speed > 0.08) {
-          f.normX = Math.max(0.02, Math.min(0.98, f.normX + f.vx * dt * 0.85));
-          f.normY = Math.max(0.02, Math.min(0.98, f.normY + f.vy * dt * 0.85));
-          f.vx *= 0.92;
-          f.vy *= 0.92;
+        if (f.speed > 0.06) {
+          f.normX = Math.max(0.02, Math.min(0.98, f.normX + f.vx * dt * projFactor));
+          f.normY = Math.max(0.02, Math.min(0.98, f.normY + f.vy * dt * projFactor));
+          f.vx *= damp;
+          f.vy *= damp;
         }
       }
       return;
@@ -370,9 +377,11 @@ export class HandTracker {
       const rawVx = instVx;
       const rawVy = instVy;
 
-      // Velocity prediction compensates for camera hardware/shutter delay so cursor moves in sync with hand
-      const predDx = Math.max(-MAX_PREDICT_OFFSET, Math.min(MAX_PREDICT_OFFSET, rawVx * PREDICT_SEC));
-      const predDy = Math.max(-MAX_PREDICT_OFFSET, Math.min(MAX_PREDICT_OFFSET, rawVy * PREDICT_SEC));
+      // Velocity prediction compensates for camera hardware/shutter delay (longer shutter in dark rooms)
+      const predictSec = this.lowLightMode ? 0.21 : PREDICT_SEC;
+      const maxPredict = this.lowLightMode ? 0.16 : MAX_PREDICT_OFFSET;
+      const predDx = Math.max(-maxPredict, Math.min(maxPredict, rawVx * predictSec));
+      const predDy = Math.max(-maxPredict, Math.min(maxPredict, rawVy * predictSec));
 
       const targetX = Math.max(0.01, Math.min(0.99, chosen.rawX + predDx));
       const targetY = Math.max(0.01, Math.min(0.99, chosen.rawY + predDy));
